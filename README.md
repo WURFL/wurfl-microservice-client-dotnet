@@ -16,6 +16,7 @@ This is the C#/dotNET Client API for accessing the WURFL Microservice. The API i
 
  .NET Framework   | WM client version(s) 
 ------------------|----------------------
+net11.0           | since 2.4.0          
 net10.0           | since 2.3.0          
 net9.0            | since 2.3.0          
 net8.0            | since 2.2.0          

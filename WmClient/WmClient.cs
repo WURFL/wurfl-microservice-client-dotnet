@@ -18,6 +18,7 @@ using System.Net.Http;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.Net.Http.Headers;
+using System.Net.Http.Formatting;
 
 #if (NETCOREAPP3_1 || NET5_0_OR_GREATER)
 using Microsoft.AspNetCore.Http;
@@ -34,6 +35,10 @@ namespace Wmclient
         private static readonly int DeviceDefaultCacheSize = 20000;
         private static readonly Object _lock = new Object();
 
+        // Shared across all lookups to avoid a per-request formatter allocation.
+        // Never mutated, so thread-safe.
+        private static readonly JsonMediaTypeFormatter SharedJsonFormatter = new JsonMediaTypeFormatter();
+
         private string scheme;
         private string host;
         private string port;
@@ -48,8 +53,8 @@ namespace Wmclient
         private string[] requestedStaticCaps;
         private string[] requestedVirtualCaps;
 
-        // Reusable instance of http client: its methods SendAsync, GetAsync and extension 
-        //static method PostAsJsonAync are thread-safe from .net 4.5.2 as of MSDN documentation.
+        // Reusable instance of http client: its request methods are thread-safe
+        // from .net 4.5.2 as of MSDN documentation.
         private HttpClient c;
 
         // Internal caches: LRU caches are internally thread safe
@@ -387,7 +392,7 @@ namespace Wmclient
             HttpResponseMessage response = null;
             try
             {
-                response = c.PostAsJsonAsync<Request>(createURL("/v2/lookupuseragent/json"), req).Result;
+                response = c.PostAsync(createURL("/v2/lookupuseragent/json"), new ObjectContent<Request>(req, SharedJsonFormatter)).Result;
                 if (response != null && response.IsSuccessStatusCode && response.Content != null)
                 {
                     device = response.Content.ReadAsAsync<JSONDeviceData>().Result;
@@ -497,7 +502,7 @@ namespace Wmclient
             HttpResponseMessage response = null;
             try
             {
-                response = c.PostAsJsonAsync<Request>(createURL("/v2/lookuprequest/json"), req).Result;
+                response = c.PostAsync(createURL("/v2/lookuprequest/json"), new ObjectContent<Request>(req, SharedJsonFormatter)).Result;
                 if (response != null && response.IsSuccessStatusCode && response.Content != null)
                 {
                     device = response.Content.ReadAsAsync<JSONDeviceData>().Result;
@@ -584,7 +589,7 @@ namespace Wmclient
             HttpResponseMessage response = null;
             try
             {
-                response = c.PostAsJsonAsync<Request>(createURL("/v2/lookuprequest/json"), req).Result;
+                response = c.PostAsync(createURL("/v2/lookuprequest/json"), new ObjectContent<Request>(req, SharedJsonFormatter)).Result;
                 if (response != null && response.IsSuccessStatusCode && response.Content != null)
                 {
                     device = response.Content.ReadAsAsync<JSONDeviceData>().Result;
@@ -679,7 +684,7 @@ namespace Wmclient
             HttpResponseMessage response = null;
             try
             {
-                response = c.PostAsJsonAsync<Request>(createURL(routePath), req).Result;
+                response = c.PostAsync(createURL(routePath), new ObjectContent<Request>(req, SharedJsonFormatter)).Result;
                 if (response != null && response.IsSuccessStatusCode && response.Content != null)
                 {
                     device = response.Content.ReadAsAsync<JSONDeviceData>().Result;
@@ -751,7 +756,7 @@ namespace Wmclient
         /// <returns></returns>
         public string GetApiVersion()
         {
-            return "2.3.0";
+            return "2.4.0";
         }
 
         /// <summary>
