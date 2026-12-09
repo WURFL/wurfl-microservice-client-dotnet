@@ -200,6 +200,9 @@ namespace Wmclient
         /// is stored as the lowercase hexadecimal MD5 hash of its raw value, which bounds the key
         /// length regardless of user-agent or header size. Changing the type clears the caches,
         /// since existing entries are keyed with the previous scheme.
+        /// <para>Tradeoff: <see cref="CacheType.MD5Hashed"/> adds a small per-lookup hashing cost
+        /// (paid on cache hits and misses alike) in exchange for bounded, fixed-size keys and lower
+        /// memory.</para>
         /// </summary>
         /// <param name="cacheType">The cache key derivation policy to use.</param>
         public void SetCacheType(CacheType cacheType)

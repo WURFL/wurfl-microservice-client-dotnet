@@ -103,8 +103,8 @@ public ActionResult MyControllerMethod()
 ## Cache key type
 
 The client keeps an in-memory cache of the devices it looks up. By default the user-agent/headers
-cache is keyed on the raw lookup value (`CacheType.Plain`). When headers are large or numerous you
-can store those keys as their MD5 hash instead, which bounds the key size:
+cache is keyed on the raw lookup value (`CacheType.Plain`). You can store those keys as their MD5
+hash instead, which bounds the key size:
 
 ```
 client.SetCacheType(CacheType.MD5Hashed);
@@ -113,6 +113,9 @@ client.SetCacheType(CacheType.MD5Hashed);
 This affects only the user-agent/headers cache; the device-id cache (used by `LookupDeviceID`) is
 always Plain. Changing the type clears the caches, since existing entries are keyed with the
 previous scheme. The default is `CacheType.Plain`.
+
+Note the tradeoff: `MD5Hashed` adds a small per-lookup hashing cost (paid on cache hits and misses
+alike) in exchange for bounded, fixed-size keys and lower memory.
 
 ## Contributing
 
