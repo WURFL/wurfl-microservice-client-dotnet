@@ -107,7 +107,7 @@ cache is keyed on the raw lookup value (`CacheType.Plain`). When headers are lar
 can store those keys as their MD5 hash instead, which bounds the key size:
 
 ```
-client.SetCacheType(CacheType.MDHashed);
+client.SetCacheType(CacheType.MD5Hashed);
 ```
 
 This affects only the user-agent/headers cache; the device-id cache (used by `LookupDeviceID`) is

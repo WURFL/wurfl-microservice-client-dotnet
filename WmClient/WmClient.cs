@@ -40,7 +40,7 @@ namespace Wmclient
         Plain,
 
         /// <summary>The key is stored as the lowercase hexadecimal MD5 hash of its raw value.</summary>
-        MDHashed
+        MD5Hashed
     }
 
     public class WmClient
@@ -59,7 +59,7 @@ namespace Wmclient
         private string baseURI;
         private string[] importantHeaders;
 
-        // Policy for deriving cache keys: Plain uses the raw key, MDHashed its MD5 hash.
+        // Policy for deriving cache keys: Plain uses the raw key, MD5Hashed its MD5 hash.
         private CacheType cacheType = CacheType.Plain;
 
         // These are the lists of all static or virtual that can be returned by the running WM server
@@ -196,7 +196,7 @@ namespace Wmclient
 
         /// <summary>
         /// Sets how the client caches derive their keys. With <see cref="CacheType.Plain"/>
-        /// (the default) the raw key is used as-is; with <see cref="CacheType.MDHashed"/> the key
+        /// (the default) the raw key is used as-is; with <see cref="CacheType.MD5Hashed"/> the key
         /// is stored as the lowercase hexadecimal MD5 hash of its raw value, which bounds the key
         /// length regardless of user-agent or header size. Changing the type clears the caches,
         /// since existing entries are keyed with the previous scheme.
@@ -937,7 +937,7 @@ namespace Wmclient
         // The device-id cache is not affected: its keys are short WURFL ids, always Plain.
         private string ToCacheKey(string rawKey)
         {
-            if (cacheType == CacheType.MDHashed && rawKey != null)
+            if (cacheType == CacheType.MD5Hashed && rawKey != null)
             {
                 return Md5Hex(rawKey);
             }
