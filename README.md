@@ -16,6 +16,7 @@ This is the C#/dotNET Client API for accessing the WURFL Microservice. The API i
 
  .NET Framework   | WM client version(s) 
 ------------------|----------------------
+net11.0           | since 2.4.0          
 net10.0           | since 2.3.0          
 net9.0            | since 2.3.0          
 net8.0            | since 2.2.0          
@@ -98,6 +99,24 @@ public ActionResult MyControllerMethod()
                     // Perform a device detection calling WM server API passing the whole request headers
                     JSONDeviceData device = client.LookupHeaders(headers);
 ```
+
+## Cache key type
+
+The client keeps an in-memory cache of the devices it looks up. By default the user-agent/headers
+cache is keyed on the raw lookup value (`CacheType.Plain`). You can store those keys as their MD5
+hash instead, which bounds the key size:
+
+```
+client.SetCacheType(CacheType.MD5Hashed);
+```
+
+This affects only the user-agent/headers cache; the device-id cache (used by `LookupDeviceID`) is
+always Plain. Changing the type clears the caches, since existing entries are keyed with the
+previous scheme. The default is `CacheType.Plain`. Use `GetCacheType()` to read back the policy
+currently in use.
+
+Note the tradeoff: `MD5Hashed` adds a small per-lookup hashing cost (paid on cache hits and misses
+alike) in exchange for bounded, fixed-size keys and lower memory.
 
 ## Contributing
 

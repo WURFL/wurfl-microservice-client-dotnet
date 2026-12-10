@@ -18,6 +18,9 @@ using System.Net.Http;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.Net.Http.Headers;
+using System.Net.Http.Formatting;
+using System.Security.Cryptography;
+using System.Text;
 
 #if (NETCOREAPP3_1 || NET5_0_OR_GREATER)
 using Microsoft.AspNetCore.Http;
@@ -28,17 +31,36 @@ using System.Web;
 
 namespace Wmclient
 {
+    /// <summary>
+    /// Selects how the client caches derive their keys.
+    /// </summary>
+    public enum CacheType
+    {
+        /// <summary>The raw key (user-agent, concatenated headers or device id) is used as-is. This is the default.</summary>
+        Plain,
+
+        /// <summary>The key is stored as the lowercase hexadecimal MD5 hash of its raw value.</summary>
+        MD5Hashed
+    }
+
     public class WmClient
     {
         private static readonly string UserAgentHeaderName = "User-Agent";
         private static readonly int DeviceDefaultCacheSize = 20000;
         private static readonly Object _lock = new Object();
 
+        // Shared across all lookups to avoid a per-request formatter allocation.
+        // Never mutated, so thread-safe.
+        private static readonly JsonMediaTypeFormatter SharedJsonFormatter = new JsonMediaTypeFormatter();
+
         private string scheme;
         private string host;
         private string port;
         private string baseURI;
         private string[] importantHeaders;
+
+        // Policy for deriving cache keys: Plain uses the raw key, MD5Hashed its MD5 hash.
+        private CacheType cacheType = CacheType.Plain;
 
         // These are the lists of all static or virtual that can be returned by the running WM server
         public string[] StaticCaps { get; set; }
@@ -48,8 +70,8 @@ namespace Wmclient
         private string[] requestedStaticCaps;
         private string[] requestedVirtualCaps;
 
-        // Reusable instance of http client: its methods SendAsync, GetAsync and extension 
-        //static method PostAsJsonAync are thread-safe from .net 4.5.2 as of MSDN documentation.
+        // Reusable instance of http client: its request methods are thread-safe
+        // from .net 4.5.2 as of MSDN documentation.
         private HttpClient c;
 
         // Internal caches: LRU caches are internally thread safe
@@ -170,6 +192,33 @@ namespace Wmclient
         {
             this.uaCache = new LRUCache<string, JSONDeviceData>(uaMaxEntries);
             this.devIdCache = new LRUCache<string, JSONDeviceData>(DeviceDefaultCacheSize);
+        }
+
+        /// <summary>
+        /// Sets how the client caches derive their keys. With <see cref="CacheType.Plain"/>
+        /// (the default) the raw key is used as-is; with <see cref="CacheType.MD5Hashed"/> the key
+        /// is stored as the lowercase hexadecimal MD5 hash of its raw value, which bounds the key
+        /// length regardless of user-agent or header size. Changing the type clears the caches,
+        /// since existing entries are keyed with the previous scheme.
+        /// <para>Tradeoff: <see cref="CacheType.MD5Hashed"/> adds a small per-lookup hashing cost
+        /// (paid on cache hits and misses alike) in exchange for bounded, fixed-size keys and lower
+        /// memory.</para>
+        /// </summary>
+        /// <param name="cacheType">The cache key derivation policy to use.</param>
+        public void SetCacheType(CacheType cacheType)
+        {
+            this.cacheType = cacheType;
+            ClearCaches();
+        }
+
+        /// <summary>
+        /// Returns the cache key derivation policy currently in use, as set by
+        /// <see cref="SetCacheType(CacheType)"/>. The default is <see cref="CacheType.Plain"/>.
+        /// </summary>
+        /// <returns>The current cache key derivation policy.</returns>
+        public CacheType GetCacheType()
+        {
+            return this.cacheType;
         }
 
         // Checks consistency of returned data
@@ -370,7 +419,7 @@ namespace Wmclient
             // First, do a cache lookup
             if (uaCache != null)
             {
-                device = uaCache.GetEntry(userAgent);
+                device = uaCache.GetEntry(ToCacheKey(userAgent));
                 if (device != null)
                 {
                    // Console.WriteLine(device.Capabilities["device_id"]);
@@ -387,13 +436,13 @@ namespace Wmclient
             HttpResponseMessage response = null;
             try
             {
-                response = c.PostAsJsonAsync<Request>(createURL("/v2/lookupuseragent/json"), req).Result;
+                response = c.PostAsync(createURL("/v2/lookupuseragent/json"), new ObjectContent<Request>(req, SharedJsonFormatter)).Result;
                 if (response != null && response.IsSuccessStatusCode && response.Content != null)
                 {
                     device = response.Content.ReadAsAsync<JSONDeviceData>().Result;
                     // Check if cache must be cleared before adding to it
                     ClearCachesIfNeeded(device.Ltime);
-                    SafePutDevice(uaCache, userAgent, device);
+                    SafePutDevice(uaCache, ToCacheKey(userAgent), device);
                 }
                 return device;
 
@@ -469,7 +518,7 @@ namespace Wmclient
 #endif
             if (uaCache != null)
             {
-                device = uaCache.GetEntry(cacheKey);
+                device = uaCache.GetEntry(ToCacheKey(cacheKey));
                 if (device != null)
                 {
                     return device;
@@ -497,7 +546,7 @@ namespace Wmclient
             HttpResponseMessage response = null;
             try
             {
-                response = c.PostAsJsonAsync<Request>(createURL("/v2/lookuprequest/json"), req).Result;
+                response = c.PostAsync(createURL("/v2/lookuprequest/json"), new ObjectContent<Request>(req, SharedJsonFormatter)).Result;
                 if (response != null && response.IsSuccessStatusCode && response.Content != null)
                 {
                     device = response.Content.ReadAsAsync<JSONDeviceData>().Result;
@@ -509,7 +558,7 @@ namespace Wmclient
 
                 // Check if cache must be cleaned before adding device to cache
                 ClearCachesIfNeeded(device.Ltime);
-                SafePutDevice(uaCache, cacheKey, device);
+                SafePutDevice(uaCache, ToCacheKey(cacheKey), device);
 
                 return device;
 
@@ -574,7 +623,7 @@ namespace Wmclient
             var cacheKey = GetHeadersCacheKey(req.Lookup_headers);
             if (uaCache != null)
             {
-                device = uaCache.GetEntry(cacheKey);
+                device = uaCache.GetEntry(ToCacheKey(cacheKey));
                 if (device != null)
                 {
                     return device;
@@ -584,7 +633,7 @@ namespace Wmclient
             HttpResponseMessage response = null;
             try
             {
-                response = c.PostAsJsonAsync<Request>(createURL("/v2/lookuprequest/json"), req).Result;
+                response = c.PostAsync(createURL("/v2/lookuprequest/json"), new ObjectContent<Request>(req, SharedJsonFormatter)).Result;
                 if (response != null && response.IsSuccessStatusCode && response.Content != null)
                 {
                     device = response.Content.ReadAsAsync<JSONDeviceData>().Result;
@@ -596,7 +645,7 @@ namespace Wmclient
 
                 // Check if cache must be cleaned before adding device to cache
                 ClearCachesIfNeeded(device.Ltime);
-                SafePutDevice(uaCache, cacheKey, device);
+                SafePutDevice(uaCache, ToCacheKey(cacheKey), device);
 
                 return device;
 
@@ -679,7 +728,7 @@ namespace Wmclient
             HttpResponseMessage response = null;
             try
             {
-                response = c.PostAsJsonAsync<Request>(createURL(routePath), req).Result;
+                response = c.PostAsync(createURL(routePath), new ObjectContent<Request>(req, SharedJsonFormatter)).Result;
                 if (response != null && response.IsSuccessStatusCode && response.Content != null)
                 {
                     device = response.Content.ReadAsAsync<JSONDeviceData>().Result;
@@ -751,7 +800,7 @@ namespace Wmclient
         /// <returns></returns>
         public string GetApiVersion()
         {
-            return "2.3.0";
+            return "2.4.0";
         }
 
         /// <summary>
@@ -893,6 +942,33 @@ namespace Wmclient
             if (cache != null)
             {
                 cache.PutEntry(key, device);
+            }
+        }
+
+        // Applies the configured cache key policy to a raw UA/headers cache key. Must wrap
+        // every uaCache get and put so that stored and looked-up keys are derived the same way.
+        // The device-id cache is not affected: its keys are short WURFL ids, always Plain.
+        private string ToCacheKey(string rawKey)
+        {
+            if (cacheType == CacheType.MD5Hashed && rawKey != null)
+            {
+                return Md5Hex(rawKey);
+            }
+            return rawKey;
+        }
+
+        // Returns the lowercase hexadecimal MD5 hash of the UTF-8 bytes of the given string.
+        private static string Md5Hex(string input)
+        {
+            using (var md5 = MD5.Create())
+            {
+                byte[] hash = md5.ComputeHash(Encoding.UTF8.GetBytes(input));
+                var sb = new StringBuilder(hash.Length * 2);
+                foreach (byte b in hash)
+                {
+                    sb.Append(b.ToString("x2"));
+                }
+                return sb.ToString();
             }
         }
 

@@ -31,9 +31,16 @@ namespace Example
             
                 if (client != null)
                 {
-                    // enable cache: by setting the cache size we are also activating the caching option in WM client. 
+                    // enable cache: by setting the cache size we are also activating the caching option in WM client.
                     // In order to not use cache, you just to need to omit setCacheSize call
                     client.SetCacheSize(100000);
+
+                    // Optionally, store the user-agent/headers cache keys as their MD5 hash instead of the
+                    // raw value, to bound the key size. The default is CacheType.Plain.
+                    // Tradeoff: MD5Hashed adds a small per-lookup hashing cost (on hits and misses alike) for
+                    // bounded, fixed-size keys and lower memory.
+                    // client.SetCacheType(CacheType.MD5Hashed);
+                    // Use client.GetCacheType() to read back the policy currently in use.
 
                     // We ask Wm server API for some Wm server info such as server API version and info about WURFL API and file used by WM server.
                     JSONInfoData info = client.GetInfo();
