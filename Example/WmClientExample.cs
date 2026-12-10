@@ -40,6 +40,7 @@ namespace Example
                     // Tradeoff: MD5Hashed adds a small per-lookup hashing cost (on hits and misses alike) for
                     // bounded, fixed-size keys and lower memory.
                     // client.SetCacheType(CacheType.MD5Hashed);
+                    // Use client.GetCacheType() to read back the policy currently in use.
 
                     // We ask Wm server API for some Wm server info such as server API version and info about WURFL API and file used by WM server.
                     JSONInfoData info = client.GetInfo();

@@ -211,6 +211,16 @@ namespace Wmclient
             ClearCaches();
         }
 
+        /// <summary>
+        /// Returns the cache key derivation policy currently in use, as set by
+        /// <see cref="SetCacheType(CacheType)"/>. The default is <see cref="CacheType.Plain"/>.
+        /// </summary>
+        /// <returns>The current cache key derivation policy.</returns>
+        public CacheType GetCacheType()
+        {
+            return this.cacheType;
+        }
+
         // Checks consistency of returned data
         private static bool checkData(JSONInfoData _data)
         {
