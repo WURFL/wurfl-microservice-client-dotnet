@@ -112,7 +112,8 @@ client.SetCacheType(CacheType.MD5Hashed);
 
 This affects only the user-agent/headers cache; the device-id cache (used by `LookupDeviceID`) is
 always Plain. Changing the type clears the caches, since existing entries are keyed with the
-previous scheme. The default is `CacheType.Plain`.
+previous scheme. The default is `CacheType.Plain`. Use `GetCacheType()` to read back the policy
+currently in use.
 
 Note the tradeoff: `MD5Hashed` adds a small per-lookup hashing cost (paid on cache hits and misses
 alike) in exchange for bounded, fixed-size keys and lower memory.

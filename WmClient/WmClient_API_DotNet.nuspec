@@ -25,7 +25,7 @@
 		</description>
         <releaseNotes>
 			2.4.0 - Enh: Added support for NET 11
-			2.4.0 - Enh: Added SetCacheType to select the UA/headers cache key type (Plain or MD5Hashed)
+			2.4.0 - Enh: Added SetCacheType/GetCacheType to select the UA/headers cache key type (Plain or MD5Hashed)
 			2.4.0 - Fix: Faster server lookups
 			2.3.0 - Enh: Added support for NET 9 and NET 10
 			2.3.0 - Fix: GetAllVersionsForOS is now thread safe
