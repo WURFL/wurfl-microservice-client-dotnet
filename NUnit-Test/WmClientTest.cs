@@ -813,6 +813,161 @@ namespace NUnit_Test
             }
 
         }
+
+        // --- thread-safety regression tests -----------------------------------------
+        // These stress the shared device-makes / device-OSes caches. The acceptance rule is
+        // the same for both: only WmException may escape (a clean, documented outcome); any
+        // other exception type (NullReferenceException, KeyNotFoundException, ...) means a
+        // read raced an unsynchronized write, i.e. the bug these fixes close. They are tagged
+        // "Concurrency" so they can be excluded from a quick local run, and need a live server.
+
+        [Test]
+        [Category("Concurrency")]
+        public void TestGetAllReadsThreadSafeDuringCacheClear()
+        {
+            WmClient client = WmClient.Create(serverProtocol, serverIP, serverPort, "");
+            string[] makes = client.GetAllDeviceMakes();   // seed the makes cache from the server
+            client.GetAllOSes();                           // seed the OS cache
+            Assert.That(makes.Length, Is.GreaterThan(0));
+            string make = makes[0];
+
+            List<Exception> errors = new List<Exception>();
+            object errLock = new object();
+            CancellationTokenSource cts = new CancellationTokenSource();
+
+            // Readers hammer the GetAll* paths...
+            ThreadStart reader = delegate
+            {
+                try
+                {
+                    while (!cts.IsCancellationRequested)
+                    {
+                        try
+                        {
+                            client.GetAllDevicesForMake(make);
+                            client.GetAllDeviceMakes();
+                            client.GetAllOSes();
+                        }
+                        catch (WmException)
+                        {
+                            // Tolerated: when a clear lands between load and read the make is
+                            // momentarily absent. That is a clean, expected outcome, not a race.
+                        }
+                    }
+                }
+                catch (Exception e)
+                {
+                    lock (errLock) { errors.Add(e); }
+                }
+            };
+
+            // ...while one thread repeatedly clears the caches (SetCacheType calls ClearCaches).
+            ThreadStart clearer = delegate
+            {
+                CacheType t = CacheType.Plain;
+                try
+                {
+                    while (!cts.IsCancellationRequested)
+                    {
+                        client.SetCacheType(t);
+                        t = (t == CacheType.Plain) ? CacheType.MD5Hashed : CacheType.Plain;
+                        Thread.Sleep(2);
+                    }
+                }
+                catch (Exception e)
+                {
+                    lock (errLock) { errors.Add(e); }
+                }
+            };
+
+            List<Thread> threads = new List<Thread>();
+            for (int i = 0; i < 4; i++)
+            {
+                threads.Add(new Thread(reader));
+            }
+            Thread clearThread = new Thread(clearer);
+
+            foreach (Thread th in threads) { th.Start(); }
+            clearThread.Start();
+
+            Thread.Sleep(1500);
+            cts.Cancel();
+            foreach (Thread th in threads) { th.Join(); }
+            clearThread.Join();
+
+            client.DestroyConnection();
+
+            Assert.That(errors, Is.Empty,
+                "A GetAll* read raced a concurrent cache clear: " + DescribeErrors(errors));
+        }
+
+        [Test]
+        [Category("Concurrency")]
+        public void TestConcurrentReadsDuringDestroyConnectionThrowOnlyWmException()
+        {
+            for (int iter = 0; iter < 20; iter++)
+            {
+                WmClient client = WmClient.Create(serverProtocol, serverIP, serverPort, "");
+                string[] makes = client.GetAllDeviceMakes();  // seed
+                client.GetAllOSes();                          // seed
+                string make = makes.Length > 0 ? makes[0] : "Generic";
+
+                List<Exception> errors = new List<Exception>();
+                object errLock = new object();
+                CancellationTokenSource cts = new CancellationTokenSource();
+
+                ThreadStart reader = delegate
+                {
+                    try
+                    {
+                        while (!cts.IsCancellationRequested)
+                        {
+                            try
+                            {
+                                client.GetAllOSes();
+                                client.GetAllDevicesForMake(make);
+                            }
+                            catch (WmException)
+                            {
+                                // Expected once the client is destroyed (or the make is momentarily absent).
+                            }
+                        }
+                    }
+                    catch (Exception e)
+                    {
+                        // A non-WmException (e.g. NRE from a field nulled without a lock) is the bug.
+                        lock (errLock) { errors.Add(e); }
+                    }
+                };
+
+                List<Thread> threads = new List<Thread>();
+                for (int i = 0; i < 6; i++)
+                {
+                    threads.Add(new Thread(reader));
+                }
+                foreach (Thread th in threads) { th.Start(); }
+
+                Thread.Sleep(20);              // let readers get going against a live client
+                client.DestroyConnection();    // ...then tear it down underneath them
+                Thread.Sleep(20);              // let readers hit the destroyed state
+                cts.Cancel();
+                foreach (Thread th in threads) { th.Join(); }
+
+                Assert.That(errors, Is.Empty,
+                    "Access racing DestroyConnection threw a non-WmException: " + DescribeErrors(errors));
+            }
+        }
+
+        private static string DescribeErrors(List<Exception> errors)
+        {
+            if (errors.Count == 0) { return "(none)"; }
+            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            foreach (Exception e in errors)
+            {
+                sb.Append(e.GetType().Name).Append(": ").Append(e.Message).Append(" | ");
+            }
+            return sb.ToString();
+        }
     }
 
     public class LookupUserAgent
