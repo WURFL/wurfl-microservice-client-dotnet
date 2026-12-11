@@ -814,7 +814,7 @@ namespace NUnit_Test
 
         }
 
-        // --- WPC-350 tasks 9 / 9b: thread-safety regression tests -------------------
+        // --- thread-safety regression tests -----------------------------------------
         // These stress the shared device-makes / device-OSes caches. The acceptance rule is
         // the same for both: only WmException may escape (a clean, documented outcome); any
         // other exception type (NullReferenceException, KeyNotFoundException, ...) means a
