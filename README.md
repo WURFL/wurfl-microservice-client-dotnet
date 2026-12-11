@@ -118,6 +118,10 @@ currently in use.
 Note the tradeoff: `MD5Hashed` adds a small per-lookup hashing cost (paid on cache hits and misses
 alike) in exchange for bounded, fixed-size keys and lower memory.
 
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for the release history.
+
 ## Contributing
 
 We want you to know that contributions to this project are welcome. Please open an issue or submit a pull request if you have any ideas, bug fixes, or improvements.  
