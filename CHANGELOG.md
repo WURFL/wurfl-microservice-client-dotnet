@@ -7,11 +7,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased] — 2.5.0
 
 ### Changed
-- Thread-safety: `DestroyConnection` and the `GetAll*` reader methods now take the cache locks consistently.
-- Calls on a destroyed client now throw `WmException` instead of `NullReferenceException` or returning `null`.
+- Breaking: calls on a destroyed client now throw `WmException` instead of `NullReferenceException`/`null`.
 
 ### Fixed
-- _(Remaining fixes will be listed here as they land.)_
+- Thread-safety in cache access and connection teardown.
 
 ## [2.4.0]
 
