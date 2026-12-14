@@ -20,7 +20,7 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-		<PackageReference Include="ScientiaMobile.Wurfl.Microservice.Client" Version="2.4.0"/>
+		<PackageReference Include="ScientiaMobile.Wurfl.Microservice.Client" Version="2.5.0"/>
 	</ItemGroup>
 
 </Project>
