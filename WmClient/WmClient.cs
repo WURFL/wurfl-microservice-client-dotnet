@@ -977,11 +977,7 @@ namespace Wmclient
             // Using important headers array preserves header name order
             foreach (string h in importantHeaders)
             {
-                var hkey = headers[h];
-                if (key != null)
-                {
-                    key += headers[h];
-                }
+                key += headers[h];
             }
             return key;
         }
@@ -1000,11 +996,7 @@ namespace Wmclient
             {
                 if (headers.ContainsKey(h))
                 {
-                    var hkey = headers[h];
-                    if (key != null)
-                    {
-                        key += headers[h];
-                    }
+                    key += headers[h];
                 }
             }
             return key;
