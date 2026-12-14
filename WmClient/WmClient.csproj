@@ -58,9 +58,7 @@
 		as a real ASP.NET Core app's, so LookupRequest interops correctly. Consumers on net8.0+ must run on the
 		ASP.NET Core shared runtime (as net9.0+ already did).
 
-		net6.0 and net7.0 are kept on the Microsoft.AspNetCore.Http 2.1.x package on purpose: both are end-of-life,
-		so forcing their consumers (and CI agents) onto the matching ASP.NET Core shared runtime buys little, and the
-		6.x/7.x shared runtimes are not generally installed.
+		net6.0 and net7.0 are kept on the Microsoft.AspNetCore.Http 2.1.x package on purpose: both are end-of-life.
 	-->
 	<ItemGroup Condition="'$(TargetFramework)' == 'net8.0' or '$(TargetFramework)' == 'net9.0' or '$(TargetFramework)' == 'net10.0' or '$(TargetFramework)' == 'net11.0'">
 		<FrameworkReference Include="Microsoft.AspNetCore.App" />
