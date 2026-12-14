@@ -28,6 +28,12 @@ using Microsoft.AspNetCore.Http;
 using System.Web;
 #endif
 
+using System.Runtime.CompilerServices;
+
+// Expose internal members (test seams and internal helpers such as ClearCachesIfNeeded and the
+// HttpRequestBase overload of LookupRequest) to the NUnit test assembly, so tests exercise them
+// without widening the public API.
+[assembly: InternalsVisibleTo("NUnit-Test")]
 
 namespace Wmclient
 {
@@ -507,22 +513,42 @@ namespace Wmclient
         /// <param name="request"></param>
         /// <returns>A JSONDeviceData object holding all the device detection information or the requested one in case one of the SetRequired*Capabilities method has been used on the client</returns>
         /// Note that the UNIT_TEST cofiguration must be used for .NET framework only and NOT for .NET Core framework
-#if UNIT_TESTS
-        public JSONDeviceData LookupRequest(HttpRequestBase request)
-#else
         public JSONDeviceData LookupRequest(HttpRequest request)
+        {
+            return LookupRequestHeaders(request?.Headers);
+        }
+
+#if !(NETCOREAPP3_1 || NET5_0_OR_GREATER)
+        /// <summary>
+        /// Internal testability overload for the .NET Framework build. System.Web's concrete
+        /// HttpRequest cannot be constructed with arbitrary headers in a unit test, whereas
+        /// HttpRequestBase can be mocked; this behaves exactly like LookupRequest(HttpRequest).
+        /// </summary>
+        internal JSONDeviceData LookupRequest(HttpRequestBase request)
+        {
+            return LookupRequestHeaders(request?.Headers);
+        }
 #endif
 
+        /// <summary>
+        /// Shared core for the request-based lookups: runs device detection from the request's
+        /// header collection. Throws WmException if the header collection is null.
+        /// </summary>
+#if (NETCOREAPP3_1 || NET5_0_OR_GREATER)
+        private JSONDeviceData LookupRequestHeaders(IHeaderDictionary headers)
+#else
+        private JSONDeviceData LookupRequestHeaders(NameValueCollection headers)
+#endif
         {
             EnsureAlive();
+            if (headers == null)
+            {
+                throw new WmException("Headers dictionary cannot be null");
+            }
             JSONDeviceData device = null;
 
             // First, do a cache lookup
-#if (NETCOREAPP3_1 || NET5_0_OR_GREATER)
-            var cacheKey = GetUserAgentCacheKey(request.Headers); // here it's a IHeaderDictionary
-#else
-            var cacheKey = GetUserAgentCacheKey(request.Headers);
-#endif
+            var cacheKey = GetUserAgentCacheKey(headers);
             if (uaCache != null)
             {
                 device = uaCache.GetEntry(ToCacheKey(cacheKey));
@@ -536,17 +562,14 @@ namespace Wmclient
             Request req = new Request();
             addCapabilitiesToRequest(req);
 
-            if (request.Headers != null)
+            for (int i = 0; i < ImportantHeaders.Length; i++)
             {
-                for (int i = 0; i < ImportantHeaders.Length; i++)
-                {
-                    String name = ImportantHeaders[i];
-                    String header = request.Headers[name];
+                String name = ImportantHeaders[i];
+                String header = headers[name];
 
-                    if (header!= null && !"".Equals(header))
-                    {
-                        req.Lookup_headers.Add(name, header);
-                    }
+                if (header != null && !"".Equals(header))
+                {
+                    req.Lookup_headers.Add(name, header);
                 }
             }
 
@@ -898,11 +921,7 @@ namespace Wmclient
         }
 
 
-#if UNIT_TESTS
-        public void ClearCachesIfNeeded(string ltime)
-#else
         internal void ClearCachesIfNeeded(string ltime)
-#endif
         {
             if (ltime != null && !ltime.Equals(this.ltime))
             {

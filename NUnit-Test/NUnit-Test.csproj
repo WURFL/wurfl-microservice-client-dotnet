@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
-		<TargetFrameworks>net452;net462;net472;net481;netcoreapp3.1;net5.0;net6.0;net7.0;net8.0;net9.0;net10.0;net11.0</TargetFrameworks>
+		<TargetFrameworks>net462;net472;net481;netcoreapp3.1;net5.0;net6.0;net7.0;net8.0;net9.0;net10.0;net11.0</TargetFrameworks>
 		<LangVersion>latest</LangVersion>
 		<RootNamespace>WmClient_NUnit_Test</RootNamespace>
 		<ImplicitUsings>enable</ImplicitUsings>
@@ -30,18 +30,9 @@
 	<!--
 	Packages for .NET Framework
 	-->
-	<ItemGroup Condition="'$(TargetFramework)' == 'net452'">
-		<!-- Moq supports net452 till 4.17.2 -->
-		<PackageReference Include="Moq" Version="4.17.2" />
-		<!-- NUnit3TestAdapter supports net452 till 4.3.2 -->
-		<PackageReference Include="NUnit3TestAdapter" Version="4.3.2" />
-		<!-- NUnit supports net452 till 3.14.0 -->
-		<PackageReference Include="NUnit" Version="3.14.0" /> 
-		<PackageReference Include="Castle.Core" Version="4.4.1" />
-	</ItemGroup>
-
-	<ItemGroup Condition=" '$(TargetFramework)' == 'net462' or '$(TargetFramework)' == 'net472' or '$(TargetFramework)' == 'net481'"> 
-		<PackageReference Include="Castle.Core" Version="5.1.1" /> 
+	<ItemGroup Condition=" '$(TargetFramework)' == 'net462' or '$(TargetFramework)' == 'net472' or '$(TargetFramework)' == 'net481'">
+		<PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+		<PackageReference Include="Castle.Core" Version="5.1.1" />
 		<PackageReference Include="Moq" Version="4.20.72" />
 		<PackageReference Include="NUnit3TestAdapter" Version="4.5.0" />
 
@@ -96,6 +87,11 @@
 
 	<ItemGroup>
 		<Using Include="NUnit.Framework" />
+	</ItemGroup>
+
+	<!-- System.Web (HttpRequestBase) for the .NET Framework LookupRequest tests -->
+	<ItemGroup Condition=" '$(TargetFramework)' == 'net462' or '$(TargetFramework)' == 'net472' or '$(TargetFramework)' == 'net481'">
+		<Reference Include="System.Web" />
 	</ItemGroup>
 
 	<ItemGroup>

@@ -30,7 +30,6 @@ netcoreapp2.2     | 2.1.1
 net481            | since 2.2.0          
 net472            | since 2.2.0          
 net462            | since 2.2.0          
-net452            | since 2.1.3          
 
 ## Getting Started
 

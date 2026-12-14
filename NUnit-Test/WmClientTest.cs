@@ -20,7 +20,9 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.Threading;
+#if NETFRAMEWORK
 using System.Web;
+#endif
 using Wmclient;
 
 // suppressing warnings related to use of constraint/classic model. We use classic.
@@ -295,7 +297,7 @@ namespace NUnit_Test
         }
 
 
-#if UNIT_TESTS
+#if NETFRAMEWORK
         [Test]
         public void TestLookupRequestOK()
         {
@@ -352,6 +354,7 @@ namespace NUnit_Test
                 client.DestroyConnection();
             }
         }
+#endif
 
         [Test]
         public void TestLookupHeadersOK()
@@ -457,6 +460,7 @@ namespace NUnit_Test
             }
         }
 
+#if NETFRAMEWORK
         [Test]
         public void TestLookupRequestWithSpecificCapsAndNoHeaders()
         {
@@ -670,7 +674,7 @@ namespace NUnit_Test
             Assert.AreEqual("false", did["is_app_webview"]);
         }
 
-#if UNIT_TESTS
+#if NETFRAMEWORK
         [Test]
         public void TestLookupRequestWithCache()
         {
@@ -709,7 +713,6 @@ namespace NUnit_Test
         }
 #endif
 
-#if UNIT_TESTS
         [Test]
         public void TestSingleLookupDeviceIdWithCacheExpiration()
         {
@@ -742,7 +745,6 @@ namespace NUnit_Test
             Assert.AreEqual(1, csizes[1]);
             client.DestroyConnection();
         }
-#endif
 
         [Test]
         public void TestMultiThreadClientUsage()
