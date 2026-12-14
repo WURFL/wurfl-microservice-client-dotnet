@@ -7,7 +7,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased] — 2.5.0
 
 ### Changed
-- Breaking: net6.0/7.0/8.0 now build against the ASP.NET Core shared framework (`FrameworkReference Microsoft.AspNetCore.App`) instead of the `Microsoft.AspNetCore.Http` 2.1.x package, aligning them with net9.0+. Consumers targeting net6.0/7.0/8.0 now require the ASP.NET Core shared runtime to be installed (as net9.0+ already did).
+- Breaking: net8.0 now builds against the ASP.NET Core shared framework (`FrameworkReference Microsoft.AspNetCore.App`) instead of the `Microsoft.AspNetCore.Http` 2.1.x package, aligning it with net9.0+. Consumers targeting net8.0 now require the ASP.NET Core shared runtime to be installed (as net9.0+ already did). net6.0 and net7.0 (both end-of-life) stay on the `Microsoft.AspNetCore.Http` 2.1.x package.
 - Breaking: calls on a destroyed client now throw `WmException` instead of `NullReferenceException`/`null`.
 - `LookupRequest` with a null request-header collection now throws `WmException` instead of `NullReferenceException`.
 

@@ -48,17 +48,21 @@
 	<!--
 		Packages for .NET
 	-->
-	<ItemGroup Condition="'$(TargetFramework)' == 'netcoreapp3.1' or '$(TargetFramework)' == 'net5.0'">
+	<ItemGroup Condition="'$(TargetFramework)' == 'netcoreapp3.1' or '$(TargetFramework)' == 'net5.0' or '$(TargetFramework)' == 'net6.0' or '$(TargetFramework)' == 'net7.0'">
         <PackageReference Include="Microsoft.AspNetCore.Http" Version="2.1.34" />
 	</ItemGroup>
 
 	<!--
-		net6.0 and later: use the ASP.NET Core shared framework instead of the old Microsoft.AspNetCore.Http 2.1.x package.
+		net8.0 and later: use the ASP.NET Core shared framework instead of the old Microsoft.AspNetCore.Http 2.1.x package.
 		Besides removing the NU1701 fallback warning, this makes the client's IHeaderDictionary the same type identity
-		as a real ASP.NET Core app's, so LookupRequest interops correctly. Consumers on net6.0+ must run on the
+		as a real ASP.NET Core app's, so LookupRequest interops correctly. Consumers on net8.0+ must run on the
 		ASP.NET Core shared runtime (as net9.0+ already did).
+
+		net6.0 and net7.0 are kept on the Microsoft.AspNetCore.Http 2.1.x package on purpose: both are end-of-life,
+		so forcing their consumers (and CI agents) onto the matching ASP.NET Core shared runtime buys little, and the
+		6.x/7.x shared runtimes are not generally installed.
 	-->
-	<ItemGroup Condition="'$(TargetFramework)' == 'net6.0' or '$(TargetFramework)' == 'net7.0' or '$(TargetFramework)' == 'net8.0' or '$(TargetFramework)' == 'net9.0' or '$(TargetFramework)' == 'net10.0' or '$(TargetFramework)' == 'net11.0'">
+	<ItemGroup Condition="'$(TargetFramework)' == 'net8.0' or '$(TargetFramework)' == 'net9.0' or '$(TargetFramework)' == 'net10.0' or '$(TargetFramework)' == 'net11.0'">
 		<FrameworkReference Include="Microsoft.AspNetCore.App" />
 	</ItemGroup>
 

@@ -24,7 +24,8 @@
 				https://www.scientiamobile.com/products/wurfl-microservice-for-gcp/).
 		</description>
         <releaseNotes>
-			2.5.0 - Chg: Dropped support for .NET Framework 4.5.2 (minimum is now 4.6.2)
+			2.5.0 - Chg (breaking): net8.0 now builds against the ASP.NET Core shared framework instead of the Microsoft.AspNetCore.Http 2.1.x package; consumers on net8.0 now require the ASP.NET Core shared runtime (as net9.0+ already did). net6.0 and net7.0 stay on the Microsoft.AspNetCore.Http 2.1.x package
+			2.5.0 - Chg (breaking): Dropped support for .NET Framework 4.5.2 (minimum is now 4.6.2)
 			2.5.0 - Fix: LookupRequest with null request headers now throws WmException instead of NullReferenceException
 			2.4.0 - Enh: Added support for NET 11
 			2.4.0 - Enh: Added SetCacheType/GetCacheType to select the UA/headers cache key type (Plain or MD5Hashed)
