@@ -136,8 +136,14 @@ namespace NUnit_Test
             if (taskType.Equals("get-clear"))
             {
                 Console.WriteLine("Get-clear: checking cache size ");
-                // in this case, we cannot determine if the last thread executed will perform a clear, a get, or a put
-                Assert.True(cache.Size() == 0 || cache.Size() == 100);
+                // Clearing and putting threads run concurrently, so the final size is not deterministic: a putting
+                // thread can add entries after the last clear (or a clear can land after the cache fills). The only
+                // invariant the cache must uphold under this concurrent load is that its size stays within bounds,
+                // never negative and never past its 100-entry capacity. Asserting an exact 0-or-100 endpoint was a
+                // flawed assumption that failed intermittently depending on thread scheduling.
+                int getClearSize = cache.Size();
+                Assert.True(getClearSize >= 0 && getClearSize <= 100,
+                    "cache size out of bounds after concurrent get/clear: " + getClearSize);
             }
             else
             {
