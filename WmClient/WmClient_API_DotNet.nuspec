@@ -24,6 +24,9 @@
 				https://www.scientiamobile.com/products/wurfl-microservice-for-gcp/).
 		</description>
         <releaseNotes>
+			2.5.0 - Chg (breaking): net8.0 now builds against the ASP.NET Core shared framework instead of the Microsoft.AspNetCore.Http 2.1.x package; consumers on net8.0 now require the ASP.NET Core shared runtime (as net9.0+ already did). net6.0 and net7.0 stay on the Microsoft.AspNetCore.Http 2.1.x package
+			2.5.0 - Chg (breaking): Dropped support for .NET Framework 4.5.2 (minimum is now 4.6.2)
+			2.5.0 - Fix: LookupRequest with null request headers now throws WmException instead of NullReferenceException
 			2.4.0 - Enh: Added support for NET 11
 			2.4.0 - Enh: Added SetCacheType/GetCacheType to select the UA/headers cache key type (Plain or MD5Hashed)
 			2.4.0 - Fix: Faster server lookups
@@ -45,8 +48,8 @@
         <tags>Mobile Phone ASP.NET WURFL Browser DDR Device Detection Data Microservice devicedetection</tags>
 		<dependencies>
 			<dependency id="Newtonsoft.Json" version="13.0.3" />
-			<dependency id="Microsoft.AspNet.WebApi.Client" version="6.0.0" />			
-		</dependencies>		
+			<dependency id="Microsoft.AspNet.WebApi.Client" version="6.0.0" />
+		</dependencies>
     </metadata>
     <files>
         <file src="bin\Release\net481\WmClient.dll" target="lib\net481" />
@@ -55,8 +58,6 @@
         <file src="bin\Release\net472\WmClient.pdb" target="lib\net472" />
         <file src="bin\Release\net462\WmClient.dll" target="lib\net462" />
         <file src="bin\Release\net462\WmClient.pdb" target="lib\net462" />
-        <file src="bin\Release\net452\WmClient.dll" target="lib\net452" />
-        <file src="bin\Release\net452\WmClient.pdb" target="lib\net452" />
         <file src="bin\Release\netcoreapp3.1\WmClient.dll" target="lib\netcoreapp3.1" />
         <file src="bin\Release\netcoreapp3.1\WmClient.pdb" target="lib\netcoreapp3.1" />
         <file src="bin\Release\net11.0\WmClient.dll" target="lib\net11.0" />

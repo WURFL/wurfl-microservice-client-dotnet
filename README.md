@@ -12,6 +12,8 @@ This is the C#/dotNET Client API for accessing the WURFL Microservice. The API i
 
 - [WURFL Microservice for Google Cloud Platform](https://console.cloud.google.com/marketplace/browse?filter=partner:ScientiaMobile%20Inc.&q=WURFL%20Microservice)
 
+See [CHANGELOG.md](CHANGELOG.md) for the release history.
+
 ## Supported .NET Frameworks
 
  .NET Framework   | WM client version(s) 
@@ -28,7 +30,6 @@ netcoreapp2.2     | 2.1.1
 net481            | since 2.2.0          
 net472            | since 2.2.0          
 net462            | since 2.2.0          
-net452            | since 2.1.3          
 
 ## Getting Started
 

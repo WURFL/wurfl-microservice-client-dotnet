@@ -28,6 +28,12 @@ using Microsoft.AspNetCore.Http;
 using System.Web;
 #endif
 
+using System.Runtime.CompilerServices;
+
+// Expose internal members (test seams and internal helpers such as ClearCachesIfNeeded and the
+// HttpRequestBase overload of LookupRequest) to the NUnit test assembly, so tests exercise them
+// without widening the public API.
+[assembly: InternalsVisibleTo("NUnit-Test")]
 
 namespace Wmclient
 {
@@ -95,12 +101,15 @@ namespace Wmclient
         // Lock object user for deviceOSes safety
         private Object _deviceOSesLock = new Object();
 
+        // Set true by DestroyConnection(); guards every public operation against use of a disposed client.
+        private volatile bool _destroyed;
+
         // Cache of make model structure
         public JSONMakeModel[] MakeModels
         {
             get
             {
-                lock (_lock) { return this.makeModels; };
+                lock (_lock) { EnsureAlive(); return this.makeModels; };
             }
         }
 
@@ -108,7 +117,7 @@ namespace Wmclient
         {
             get
             {
-                lock (_deviceMakesLock) { return this.deviceMakes; }
+                lock (_deviceMakesLock) { EnsureAlive(); return this.deviceMakes; }
             }
         }
 
@@ -116,7 +125,7 @@ namespace Wmclient
         {
             get
             {
-                lock (_deviceOSesLock) { return this.deviceOSes; }
+                lock (_deviceOSesLock) { EnsureAlive(); return this.deviceOSes; }
             }
         }
 
@@ -371,6 +380,7 @@ namespace Wmclient
         /// <returns></returns>
         public JSONInfoData GetInfo()
         {
+            EnsureAlive();
             JSONInfoData info = null;
 
             HttpResponseMessage response = null;
@@ -414,6 +424,7 @@ namespace Wmclient
         /// <returns>device data detected using the given user agent</returns>
         public JSONDeviceData LookupUserAgent(string userAgent)
         {
+            EnsureAlive();
             JSONDeviceData device = null;
 
             // First, do a cache lookup
@@ -468,6 +479,7 @@ namespace Wmclient
         /// <returns>device data detected using the given WURFL ID</returns>
         public JSONDeviceData LookupDeviceID(string wurflID)
         {
+            EnsureAlive();
             JSONDeviceData device = null;
 
             // First, do a cache lookup
@@ -501,21 +513,42 @@ namespace Wmclient
         /// <param name="request"></param>
         /// <returns>A JSONDeviceData object holding all the device detection information or the requested one in case one of the SetRequired*Capabilities method has been used on the client</returns>
         /// Note that the UNIT_TEST cofiguration must be used for .NET framework only and NOT for .NET Core framework
-#if UNIT_TESTS
-        public JSONDeviceData LookupRequest(HttpRequestBase request)
-#else
         public JSONDeviceData LookupRequest(HttpRequest request)
+        {
+            return LookupRequestHeaders(request?.Headers);
+        }
+
+#if !(NETCOREAPP3_1 || NET5_0_OR_GREATER)
+        /// <summary>
+        /// Internal testability overload for the .NET Framework build. System.Web's concrete
+        /// HttpRequest cannot be constructed with arbitrary headers in a unit test, whereas
+        /// HttpRequestBase can be mocked; this behaves exactly like LookupRequest(HttpRequest).
+        /// </summary>
+        internal JSONDeviceData LookupRequest(HttpRequestBase request)
+        {
+            return LookupRequestHeaders(request?.Headers);
+        }
 #endif
 
+        /// <summary>
+        /// Shared core for the request-based lookups: runs device detection from the request's
+        /// header collection. Throws WmException if the header collection is null.
+        /// </summary>
+#if (NETCOREAPP3_1 || NET5_0_OR_GREATER)
+        private JSONDeviceData LookupRequestHeaders(IHeaderDictionary headers)
+#else
+        private JSONDeviceData LookupRequestHeaders(NameValueCollection headers)
+#endif
         {
+            EnsureAlive();
+            if (headers == null)
+            {
+                throw new WmException("Headers dictionary cannot be null");
+            }
             JSONDeviceData device = null;
 
             // First, do a cache lookup
-#if (NETCOREAPP3_1 || NET5_0_OR_GREATER)
-            var cacheKey = GetUserAgentCacheKey(request.Headers); // here it's a IHeaderDictionary
-#else
-            var cacheKey = GetUserAgentCacheKey(request.Headers);
-#endif
+            var cacheKey = GetUserAgentCacheKey(headers);
             if (uaCache != null)
             {
                 device = uaCache.GetEntry(ToCacheKey(cacheKey));
@@ -529,17 +562,14 @@ namespace Wmclient
             Request req = new Request();
             addCapabilitiesToRequest(req);
 
-            if (request.Headers != null)
+            for (int i = 0; i < ImportantHeaders.Length; i++)
             {
-                for (int i = 0; i < ImportantHeaders.Length; i++)
-                {
-                    String name = ImportantHeaders[i];
-                    String header = request.Headers[name];
+                String name = ImportantHeaders[i];
+                String header = headers[name];
 
-                    if (header!= null && !"".Equals(header))
-                    {
-                        req.Lookup_headers.Add(name, header);
-                    }
+                if (header != null && !"".Equals(header))
+                {
+                    req.Lookup_headers.Add(name, header);
                 }
             }
 
@@ -593,6 +623,7 @@ namespace Wmclient
         /// <exception cref="WmException"></exception>
         public JSONDeviceData LookupHeaders(IDictionary<String,String> headers)
         {
+            EnsureAlive();
             JSONDeviceData device = null;
 
             // Before we begin, let's handle lowercase key headers
@@ -691,8 +722,17 @@ namespace Wmclient
         /// <returns>A list of all device manufacturers</returns>
         public string[] GetAllDeviceMakes()
         {
+            EnsureAlive();
             LoadDeviceMakesData();
-            return deviceMakes;
+            lock (_deviceMakesLock)
+            {
+                if (deviceMakes == null)
+                {
+                    throw new WmException("WM client connection has been destroyed");
+                }
+                // Return a copy: the cached array is shared between threads and must never escape the lock.
+                return (string[])deviceMakes.Clone();
+            }
         }
 
         /// <summary>
@@ -703,20 +743,28 @@ namespace Wmclient
         /// <returns>An array of JSONModelMktName, an object that holds device model and marketing names</returns>
         public JSONModelMktName[] GetAllDevicesForMake(String make)
         {
+            EnsureAlive();
             LoadDeviceMakesData();
 
-            if (deviceMakesMap.ContainsKey(make))
+            lock (_deviceMakesLock)
             {
-                IList<JSONModelMktName> modelMktNames = deviceMakesMap[make];
-                JSONModelMktName[] strModelMktNames = new JSONModelMktName[modelMktNames.Count];
-                modelMktNames.CopyTo(strModelMktNames, 0);
-                return strModelMktNames;
-            }
-            else
-            {
-                throw new WmException(String.Format("Error getting data from WM server: {0} does not exist", make));
-            }
+                if (deviceMakesMap == null)
+                {
+                    throw new WmException("WM client connection has been destroyed");
+                }
 
+                if (deviceMakesMap.ContainsKey(make))
+                {
+                    IList<JSONModelMktName> modelMktNames = deviceMakesMap[make];
+                    JSONModelMktName[] strModelMktNames = new JSONModelMktName[modelMktNames.Count];
+                    modelMktNames.CopyTo(strModelMktNames, 0);
+                    return strModelMktNames;
+                }
+                else
+                {
+                    throw new WmException(String.Format("Error getting data from WM server: {0} does not exist", make));
+                }
+            }
         }
 
         // Performs server lookup POSTs. It does not use cache, it must be done by caller methods.
@@ -779,18 +827,37 @@ namespace Wmclient
         /// Diposes all internal resources used (ie: the instance of HttpClient, internal caches, etc.).
         /// Calling API methods after this method will cause Exception
         /// </summary>
+        // Throws if the client has been destroyed (its connection and caches disposed).
+        private void EnsureAlive()
+        {
+            if (_destroyed)
+            {
+                throw new WmException("WM client connection has been destroyed");
+            }
+        }
+
         public void DestroyConnection()
         {
+            // Mark destroyed first, so any reader that reaches EnsureAlive() after this point
+            // fails cleanly with a WmException instead of racing the field nulling below.
+            _destroyed = true;
+
             ClearCaches();
 
             if (c != null)
             {
                 c.Dispose();
             }
-            this.deviceMakes = null;
-            this.deviceMakesMap = null;
-            this.deviceOSes = null;
-            this.deviceOsVersionsMap = null;
+            lock (_deviceMakesLock)
+            {
+                this.deviceMakes = null;
+                this.deviceMakesMap = null;
+            }
+            lock (_deviceOSesLock)
+            {
+                this.deviceOSes = null;
+                this.deviceOsVersionsMap = null;
+            }
             c = null;
         }
 
@@ -809,8 +876,17 @@ namespace Wmclient
         /// <returns>an array of all devices device_os capabilities in WM server</returns>
         public String[] GetAllOSes()
         {
+            EnsureAlive();
             LoadDeviceOsesData();
-            return deviceOSes;
+            lock (_deviceOSesLock)
+            {
+                if (deviceOSes == null)
+                {
+                    throw new WmException("WM client connection has been destroyed");
+                }
+                // Return a copy: the cached array is shared between threads and must never escape the lock.
+                return (String[])deviceOSes.Clone();
+            }
         }
 
         /// <summary>
@@ -821,6 +897,7 @@ namespace Wmclient
         /// <returns>an array of all devices OS versions for the given OS name</returns>
         public String[] GetAllVersionsForOS(String osName)
         {
+            EnsureAlive();
             LoadDeviceOsesData();
             lock (_deviceOSesLock)
             {
@@ -844,11 +921,7 @@ namespace Wmclient
         }
 
 
-#if UNIT_TESTS
-        public void ClearCachesIfNeeded(string ltime)
-#else
         internal void ClearCachesIfNeeded(string ltime)
-#endif
         {
             if (ltime != null && !ltime.Equals(this.ltime))
             {
@@ -904,11 +977,7 @@ namespace Wmclient
             // Using important headers array preserves header name order
             foreach (string h in importantHeaders)
             {
-                var hkey = headers[h];
-                if (key != null)
-                {
-                    key += headers[h];
-                }
+                key += headers[h];
             }
             return key;
         }
@@ -927,11 +996,7 @@ namespace Wmclient
             {
                 if (headers.ContainsKey(h))
                 {
-                    var hkey = headers[h];
-                    if (key != null)
-                    {
-                        key += headers[h];
-                    }
+                    key += headers[h];
                 }
             }
             return key;
