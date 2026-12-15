@@ -85,8 +85,17 @@ namespace NUnit_Test
                     return; // listener closed
                 }
 
+                // Drain the request body before answering and don't keep the connection alive: closing
+                // the response without reading the POST body makes HttpListener reset the connection,
+                // which breaks a reused keep-alive connection ("broken pipe") during a burst of lookups.
+                using (var input = ctx.Request.InputStream)
+                {
+                    input.CopyTo(System.IO.Stream.Null);
+                }
+
                 string answer = ctx.Request.Url!.AbsolutePath == "/v2/getinfo/json" ? getInfoJson : lookupJson;
                 byte[] body = Encoding.UTF8.GetBytes(answer);
+                ctx.Response.KeepAlive = false;
                 ctx.Response.StatusCode = 200;
                 ctx.Response.ContentType = "application/json";
                 ctx.Response.ContentLength64 = body.Length;

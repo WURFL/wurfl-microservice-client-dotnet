@@ -112,16 +112,25 @@ namespace Wmclient
         internal Action _beforeStoreTestHook;
 
         // Cache hit/miss counters, reported by GetCacheStats. A hit is counted when a lookup is served
-        // from the cache; a miss when the lookup had to fetch from the server (both only while caching
-        // is enabled). All five are read/written with Interlocked. They are zeroed by ResetCacheStats
-        // and whenever the caches are cleared (a server data reload, or a SetRequested*/SetCacheType
-        // change), mirroring the Go reference client.
+        // from the cache; a miss when the lookup had to go to the server. "Miss" means "not served from
+        // the cache", NOT "written to the cache": a miss is still counted when the generation guard
+        // drops the write after a concurrent reload (see SafePutDevice), so during a reload
+        // hits + misses is not a clean identity with the number of lookups. Both are counted only while
+        // caching is enabled. The five values are updated with Interlocked on the hot path; _statsLock
+        // only serializes a ResetCacheStats write against a GetCacheStats read. They are zeroed by
+        // ResetCacheStats and whenever the caches are cleared (a server data reload, or a
+        // SetRequested*/SetCacheType change), mirroring the Go reference client.
         private long cacheHitUser;
         private long cacheMissUser;
         private long cacheHitDevice;
         private long cacheMissDevice;
         // Unix time (seconds) of the last stats reset; set at construction and by every clear/reset.
         private long cacheLastResetTimestamp;
+        // Makes a ResetCacheStats write atomic with respect to a GetCacheStats read, so a snapshot never
+        // straddles a reset (it may still reflect a concurrent lookup's single increment — that is real
+        // activity, not a torn read). Acquired alone by GetCacheStats, or after _clearLock by
+        // ResetCacheStats when a clear calls it; never before _clearLock.
+        private readonly Object _statsLock = new Object();
 
         private JSONMakeModel[] makeModels;
 
@@ -503,11 +512,7 @@ namespace Wmclient
                     {
                         gen = newGen;
                     }
-                    if (uaCache != null)
-                    {
-                        Interlocked.Increment(ref cacheMissUser);
-                    }
-                    SafePutDevice(uaCache, ToCacheKey(userAgent), device, gen);
+                    SafePutDevice(uaCache, ToCacheKey(userAgent), device, gen, ref cacheMissUser);
                 }
                 return device;
 
@@ -563,11 +568,7 @@ namespace Wmclient
             {
                 gen = newGen;
             }
-            if (devIdCache != null)
-            {
-                Interlocked.Increment(ref cacheMissDevice);
-            }
-            SafePutDevice(devIdCache, wurflID, device, gen);
+            SafePutDevice(devIdCache, wurflID, device, gen, ref cacheMissDevice);
 
             return device;
         }
@@ -662,11 +663,7 @@ namespace Wmclient
                 {
                     gen = newGen;
                 }
-                if (uaCache != null)
-                {
-                    Interlocked.Increment(ref cacheMissUser);
-                }
-                SafePutDevice(uaCache, ToCacheKey(cacheKey), device, gen);
+                SafePutDevice(uaCache, ToCacheKey(cacheKey), device, gen, ref cacheMissUser);
 
                 return device;
 
@@ -762,11 +759,7 @@ namespace Wmclient
                 {
                     gen = newGen;
                 }
-                if (uaCache != null)
-                {
-                    Interlocked.Increment(ref cacheMissUser);
-                }
-                SafePutDevice(uaCache, ToCacheKey(cacheKey), device, gen);
+                SafePutDevice(uaCache, ToCacheKey(cacheKey), device, gen, ref cacheMissUser);
 
                 return device;
 
@@ -1185,7 +1178,7 @@ namespace Wmclient
         /// cleared state — is dropped rather than stored as a stale entry. The check and the store
         /// run under the read lock, so a clear cannot interleave between them.
         /// </summary>
-        private void SafePutDevice(LRUCache<String, JSONDeviceData> cache, String key, JSONDeviceData device, long gen)
+        private void SafePutDevice(LRUCache<String, JSONDeviceData> cache, String key, JSONDeviceData device, long gen, ref long missCounter)
         {
             if (cache == null)
             {
@@ -1195,6 +1188,12 @@ namespace Wmclient
             // Test seam: lets a test simulate a concurrent clear landing in the window between the
             // caller capturing its generation and this store checking it. Null (and free) in production.
             _beforeStoreTestHook?.Invoke();
+
+            // The cache did not serve this lookup, so it is a miss. Counted here, once, for all four
+            // lookups, and counted whether or not the store below is kept: "miss" means "not served from
+            // the cache", not "written to the cache" (the generation guard may drop the write after a
+            // concurrent reload).
+            Interlocked.Increment(ref missCounter);
 
             _clearLock.EnterReadLock();
             try
@@ -1260,18 +1259,25 @@ namespace Wmclient
         /// while caching is enabled (see <see cref="SetCacheSize(int)"/>). The counters are zeroed by
         /// <see cref="ResetCacheStats"/> and whenever the caches are cleared (a server data reload, or a
         /// SetRequested*/SetCacheType change).
+        /// <para>The snapshot never straddles a reset, but may reflect a lookup that increments a
+        /// counter concurrently with the read; that is real activity, not a torn read.</para>
         /// </summary>
         /// <returns>A <see cref="JSONStatsData"/> snapshot of the current counters.</returns>
         public JSONStatsData GetCacheStats()
         {
-            return new JSONStatsData
+            // Hold _statsLock so the five reads cannot straddle a ResetCacheStats (which would otherwise
+            // show, e.g., hits already zeroed but misses not). The increments stay lock-free.
+            lock (_statsLock)
             {
-                UserAgentCacheHits = Interlocked.Read(ref cacheHitUser),
-                UserAgentCacheMisses = Interlocked.Read(ref cacheMissUser),
-                DeviceIDCacheHits = Interlocked.Read(ref cacheHitDevice),
-                DeviceIDCacheMisses = Interlocked.Read(ref cacheMissDevice),
-                LastResetTimestamp = Interlocked.Read(ref cacheLastResetTimestamp)
-            };
+                return new JSONStatsData
+                {
+                    UserAgentCacheHits = Interlocked.Read(ref cacheHitUser),
+                    UserAgentCacheMisses = Interlocked.Read(ref cacheMissUser),
+                    DeviceIDCacheHits = Interlocked.Read(ref cacheHitDevice),
+                    DeviceIDCacheMisses = Interlocked.Read(ref cacheMissDevice),
+                    LastResetTimestamp = Interlocked.Read(ref cacheLastResetTimestamp)
+                };
+            }
         }
 
         /// <summary>
@@ -1281,11 +1287,15 @@ namespace Wmclient
         /// </summary>
         public void ResetCacheStats()
         {
-            Interlocked.Exchange(ref cacheHitUser, 0);
-            Interlocked.Exchange(ref cacheMissUser, 0);
-            Interlocked.Exchange(ref cacheHitDevice, 0);
-            Interlocked.Exchange(ref cacheMissDevice, 0);
-            Interlocked.Exchange(ref cacheLastResetTimestamp, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            // Hold _statsLock so the five writes land as one unit relative to a GetCacheStats read.
+            lock (_statsLock)
+            {
+                Interlocked.Exchange(ref cacheHitUser, 0);
+                Interlocked.Exchange(ref cacheMissUser, 0);
+                Interlocked.Exchange(ref cacheHitDevice, 0);
+                Interlocked.Exchange(ref cacheMissDevice, 0);
+                Interlocked.Exchange(ref cacheLastResetTimestamp, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            }
         }
 
         private void LoadDeviceMakesData()
