@@ -22,6 +22,7 @@ using System.Net.Http.Formatting;
 using System.Security.Cryptography;
 using System.Text;
 using System.Globalization;
+using System.Threading;
 
 #if (NETCOREAPP3_1 || NET5_0_OR_GREATER)
 using Microsoft.AspNetCore.Http;
@@ -93,6 +94,17 @@ namespace Wmclient
         // ANSIC layout the server uses for ltime, e.g. "Fri Dec 12 10:00:00 2026" (single-digit days are
         // space-padded: "Fri Dec  5 ..."), parsed with DateTimeStyles.AllowWhiteSpaces to absorb that padding.
         private const string AnsiCLtimeFormat = "ddd MMM d HH:mm:ss yyyy";
+
+        // Monotonic generation counter, bumped by every cache clear (ltime reload, a change to the
+        // requested capabilities or cache type, and DestroyConnection). A lookup reads it before it
+        // fetches from the server and stores its result only if it has not changed since, so a device
+        // computed against a cache state that was cleared mid-request is dropped instead of being
+        // written back as a stale entry. See SafePutDevice and ClearCaches.
+        private long cacheGen = 0;
+        // Guards the generation check in SafePutDevice against a concurrent clear: the store path takes
+        // the read lock and every clear takes the write lock, so a clear can never slip between a
+        // lookup reading cacheGen and its PutEntry. Acquired after _ltimeLock, never before.
+        private readonly ReaderWriterLockSlim _clearLock = new ReaderWriterLockSlim();
 
         private JSONMakeModel[] makeModels;
 
@@ -455,13 +467,20 @@ namespace Wmclient
             HttpResponseMessage response = null;
             try
             {
+                // Capture the cache generation before the fetch; the store below is dropped if a
+                // clear bumps it in between (unless this lookup's own ltime caused that clear).
+                long gen = Interlocked.Read(ref cacheGen);
                 response = c.PostAsync(createURL("/v2/lookupuseragent/json"), new ObjectContent<Request>(req, SharedJsonFormatter)).Result;
                 if (response != null && response.IsSuccessStatusCode && response.Content != null)
                 {
                     device = response.Content.ReadAsAsync<JSONDeviceData>().Result;
                     // Check if cache must be cleared before adding to it
-                    ClearCachesIfNeeded(device.Ltime);
-                    SafePutDevice(uaCache, ToCacheKey(userAgent), device);
+                    long newGen;
+                    if (ClearCachesIfNeeded(device.Ltime, out newGen))
+                    {
+                        gen = newGen;
+                    }
+                    SafePutDevice(uaCache, ToCacheKey(userAgent), device, gen);
                 }
                 return device;
 
@@ -506,10 +525,17 @@ namespace Wmclient
             Request req = new Request();
             req.Wurfl_id = wurflID;
 
+            // Capture the cache generation before the fetch; the store below is dropped if a
+            // clear bumps it in between (unless this lookup's own ltime caused that clear).
+            long gen = Interlocked.Read(ref cacheGen);
             device = internalLookup(req, "/v2/lookupdeviceid/json");
             // check if cache must be cleared before adding device to it
-            ClearCachesIfNeeded(device.Ltime);
-            SafePutDevice(devIdCache, wurflID, device);
+            long newGen;
+            if (ClearCachesIfNeeded(device.Ltime, out newGen))
+            {
+                gen = newGen;
+            }
+            SafePutDevice(devIdCache, wurflID, device, gen);
 
             return device;
         }
@@ -584,6 +610,9 @@ namespace Wmclient
             HttpResponseMessage response = null;
             try
             {
+                // Capture the cache generation before the fetch; the store below is dropped if a
+                // clear bumps it in between (unless this lookup's own ltime caused that clear).
+                long gen = Interlocked.Read(ref cacheGen);
                 response = c.PostAsync(createURL("/v2/lookuprequest/json"), new ObjectContent<Request>(req, SharedJsonFormatter)).Result;
                 if (response != null && response.IsSuccessStatusCode && response.Content != null)
                 {
@@ -595,8 +624,12 @@ namespace Wmclient
                 }
 
                 // Check if cache must be cleaned before adding device to cache
-                ClearCachesIfNeeded(device.Ltime);
-                SafePutDevice(uaCache, ToCacheKey(cacheKey), device);
+                long newGen;
+                if (ClearCachesIfNeeded(device.Ltime, out newGen))
+                {
+                    gen = newGen;
+                }
+                SafePutDevice(uaCache, ToCacheKey(cacheKey), device, gen);
 
                 return device;
 
@@ -672,6 +705,9 @@ namespace Wmclient
             HttpResponseMessage response = null;
             try
             {
+                // Capture the cache generation before the fetch; the store below is dropped if a
+                // clear bumps it in between (unless this lookup's own ltime caused that clear).
+                long gen = Interlocked.Read(ref cacheGen);
                 response = c.PostAsync(createURL("/v2/lookuprequest/json"), new ObjectContent<Request>(req, SharedJsonFormatter)).Result;
                 if (response != null && response.IsSuccessStatusCode && response.Content != null)
                 {
@@ -683,8 +719,12 @@ namespace Wmclient
                 }
 
                 // Check if cache must be cleaned before adding device to cache
-                ClearCachesIfNeeded(device.Ltime);
-                SafePutDevice(uaCache, ToCacheKey(cacheKey), device);
+                long newGen;
+                if (ClearCachesIfNeeded(device.Ltime, out newGen))
+                {
+                    gen = newGen;
+                }
+                SafePutDevice(uaCache, ToCacheKey(cacheKey), device, gen);
 
                 return device;
 
@@ -938,16 +978,32 @@ namespace Wmclient
         /// </summary>
         internal void ClearCachesIfNeeded(string ltime)
         {
+            long newGen;
+            ClearCachesIfNeeded(ltime, out newGen);
+        }
+
+        /// <summary>
+        /// As <see cref="ClearCachesIfNeeded(string)"/>, but also reports whether a clear happened.
+        /// Returns true when the caches were cleared, in which case <paramref name="newGen"/> is the
+        /// cache generation current after the clear; a lookup whose own <paramref name="ltime"/>
+        /// triggered the clear adopts that generation so its result (which belongs to the new load)
+        /// is still stored. When no clear happens, returns false and <paramref name="newGen"/> is the
+        /// generation read on entry.
+        /// </summary>
+        private bool ClearCachesIfNeeded(string ltime, out long newGen)
+        {
+            newGen = Interlocked.Read(ref cacheGen);
+
             if (string.IsNullOrEmpty(ltime))
             {
-                return;
+                return false;
             }
 
             lock (_ltimeLock)
             {
                 if (ltime.Equals(this.ltime))
                 {
-                    return;
+                    return false;
                 }
 
                 DateTime t;
@@ -960,42 +1016,62 @@ namespace Wmclient
                 if (t != DateTime.MinValue && this.ltimeT != DateTime.MinValue && t <= this.ltimeT)
                 {
                     // The incoming load is not newer than the one already applied; ignore it.
-                    return;
+                    return false;
                 }
 
                 this.ltime = ltime;
                 this.ltimeT = t;
-                ClearCaches();
+                newGen = ClearCaches();
+                return true;
             }
         }
 
-        private void ClearCaches()
+        /// <summary>
+        /// Clears every cache and bumps the cache generation, so any lookup that is between its
+        /// server fetch and its store drops its result instead of writing it into the cleared cache.
+        /// Returns the generation current after the clear. The generation bump and the clear happen
+        /// together under the write lock, so no store (which checks the generation under the read
+        /// lock) can observe a cleared cache while still carrying the pre-clear generation.
+        /// </summary>
+        private long ClearCaches()
         {
-            if (uaCache != null)
+            _clearLock.EnterWriteLock();
+            try
             {
-                uaCache.Clear();
-            }
+                long gen = Interlocked.Increment(ref cacheGen);
 
-            if (devIdCache != null)
-            {
-                devIdCache.Clear();
-            }
+                if (uaCache != null)
+                {
+                    uaCache.Clear();
+                }
 
-            lock (_lock)
-            {
-                this.makeModels = new JSONMakeModel[0];
-            }
+                if (devIdCache != null)
+                {
+                    devIdCache.Clear();
+                }
 
-            lock (_deviceMakesLock)
-            {
-                this.deviceMakes = new string[0];
-                this.deviceMakesMap = new Dictionary<String, IList<JSONModelMktName>>();
-            }
+                lock (_lock)
+                {
+                    this.makeModels = new JSONMakeModel[0];
+                }
 
-            lock (_deviceOSesLock)
+                lock (_deviceMakesLock)
+                {
+                    this.deviceMakes = new string[0];
+                    this.deviceMakesMap = new Dictionary<String, IList<JSONModelMktName>>();
+                }
+
+                lock (_deviceOSesLock)
+                {
+                    this.deviceOSes = new string[0];
+                    this.deviceOsVersionsMap = new Dictionary<String, IList<string>>();
+                }
+
+                return gen;
+            }
+            finally
             {
-                this.deviceOSes = new string[0];
-                this.deviceOsVersionsMap = new Dictionary<String, IList<string>>();
+                _clearLock.ExitWriteLock();
             }
         }
 
@@ -1041,11 +1117,31 @@ namespace Wmclient
             return key;
         }
 
-        private void SafePutDevice(LRUCache<String, JSONDeviceData> cache, String key, JSONDeviceData device)
+        /// <summary>
+        /// Stores a looked-up device in its cache, but only if the cache generation still matches
+        /// <paramref name="gen"/> (captured by the caller before its server fetch). If a clear has
+        /// happened since, the generation has moved on and the device — computed against the now
+        /// cleared state — is dropped rather than stored as a stale entry. The check and the store
+        /// run under the read lock, so a clear cannot interleave between them.
+        /// </summary>
+        private void SafePutDevice(LRUCache<String, JSONDeviceData> cache, String key, JSONDeviceData device, long gen)
         {
-            if (cache != null)
+            if (cache == null)
             {
-                cache.PutEntry(key, device);
+                return;
+            }
+
+            _clearLock.EnterReadLock();
+            try
+            {
+                if (Interlocked.Read(ref cacheGen) == gen)
+                {
+                    cache.PutEntry(key, device);
+                }
+            }
+            finally
+            {
+                _clearLock.ExitReadLock();
             }
         }
 
