@@ -21,6 +21,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Formatting;
 using System.Security.Cryptography;
 using System.Text;
+using System.Globalization;
 
 #if (NETCOREAPP3_1 || NET5_0_OR_GREATER)
 using Microsoft.AspNetCore.Http;
@@ -85,6 +86,13 @@ namespace Wmclient
         private LRUCache<String, JSONDeviceData> uaCache; // Maps concat headers (mainly UA) -> JSONDeviceData
         // Time of last WURFL.xml file load on server
         private string ltime;
+        // 'ltime' parsed with the ANSIC layout; DateTime.MinValue when it has not been parsed.
+        private DateTime ltimeT = DateTime.MinValue;
+        // Serializes the read-then-replace of ltime/ltimeT in ClearCachesIfNeeded.
+        private readonly Object _ltimeLock = new Object();
+        // ANSIC layout the server uses for ltime, e.g. "Fri Dec 12 10:00:00 2026" (single-digit days are
+        // space-padded: "Fri Dec  5 ..."), parsed with DateTimeStyles.AllowWhiteSpaces to absorb that padding.
+        private const string AnsiCLtimeFormat = "ddd MMM d HH:mm:ss yyyy";
 
         private JSONMakeModel[] makeModels;
 
@@ -921,11 +929,42 @@ namespace Wmclient
         }
 
 
+        /// <summary>
+        /// Clears the caches when <paramref name="ltime"/> shows the server has loaded newer WURFL data.
+        /// <paramref name="ltime"/> is the time of the last data load on the server, in the ANSIC layout.
+        /// When both the incoming and the stored ltime parse, only a strictly later ltime clears: an earlier
+        /// or equal one comes from a response that raced a newer load and must not clear the caches or move
+        /// the stored ltime backwards. An ltime that does not parse falls back to clearing on any change.
+        /// </summary>
         internal void ClearCachesIfNeeded(string ltime)
         {
-            if (ltime != null && !ltime.Equals(this.ltime))
+            if (string.IsNullOrEmpty(ltime))
             {
+                return;
+            }
+
+            lock (_ltimeLock)
+            {
+                if (ltime.Equals(this.ltime))
+                {
+                    return;
+                }
+
+                DateTime t;
+                if (!DateTime.TryParseExact(ltime, AnsiCLtimeFormat, CultureInfo.InvariantCulture,
+                        DateTimeStyles.AllowWhiteSpaces, out t))
+                {
+                    t = DateTime.MinValue;
+                }
+
+                if (t != DateTime.MinValue && this.ltimeT != DateTime.MinValue && t <= this.ltimeT)
+                {
+                    // The incoming load is not newer than the one already applied; ignore it.
+                    return;
+                }
+
                 this.ltime = ltime;
+                this.ltimeT = t;
                 ClearCaches();
             }
         }
