@@ -21,6 +21,8 @@ using System.Net.Http.Headers;
 using System.Net.Http.Formatting;
 using System.Security.Cryptography;
 using System.Text;
+using System.Globalization;
+using System.Threading;
 
 #if (NETCOREAPP3_1 || NET5_0_OR_GREATER)
 using Microsoft.AspNetCore.Http;
@@ -85,6 +87,56 @@ namespace Wmclient
         private LRUCache<String, JSONDeviceData> uaCache; // Maps concat headers (mainly UA) -> JSONDeviceData
         // Time of last WURFL.xml file load on server
         private string ltime;
+        // 'ltime' parsed with the ANSIC layout; DateTime.MinValue when it has not been parsed.
+        private DateTime ltimeT = DateTime.MinValue;
+        // Serializes the read-then-replace of ltime/ltimeT in ClearCachesIfNeeded. Held only for that
+        // decision, not across the ensuing ClearCaches (which is serialized by its own write lock).
+        private readonly Object _ltimeLock = new Object();
+        // ANSIC layout the server uses for ltime, e.g. "Fri Dec 12 10:00:00 2026" (single-digit days are
+        // space-padded: "Fri Dec  5 ..."), parsed with DateTimeStyles.AllowWhiteSpaces to absorb that padding.
+        // This is an implicit contract with the server: the ltime is parsed with CultureInfo.InvariantCulture,
+        // so the English weekday and month abbreviations ("ddd"/"MMM") must match the server's Go time.ANSIC
+        // output. If the server ever emitted ltime in another layout or language it would not parse and fall
+        // back to the "clear on any change" path below (no monotonic ordering).
+        private const string AnsiCLtimeFormat = "ddd MMM d HH:mm:ss yyyy";
+
+        // Monotonic generation counter, bumped by every cache clear (ltime reload, a change to the
+        // requested capabilities or cache type, and DestroyConnection). A lookup reads it before it
+        // fetches from the server and stores its result only if it has not changed since, so a device
+        // computed against a cache state that was cleared mid-request is dropped instead of being
+        // written back as a stale entry. See SafePutDevice and ClearCaches.
+        private long cacheGen = 0;
+        // Guards the generation check in SafePutDevice against a concurrent clear: the store path takes
+        // the read lock and every clear takes the write lock, so a clear can never slip between a
+        // lookup reading cacheGen and its PutEntry. Never held together with _ltimeLock (the ltime
+        // decision releases _ltimeLock before ClearCaches takes this lock).
+        private readonly ReaderWriterLockSlim _clearLock = new ReaderWriterLockSlim();
+        // Test seam (see WmClientReloadSafetyTest): when set, SafePutDevice invokes it after the caller
+        // captured its cache generation (before the server fetch) and before the generation is
+        // re-checked for the store, so a test can deterministically land a concurrent clear in that
+        // window. Always null in production, where the call is a single null-check.
+        internal Action _beforeStoreTestHook;
+
+        // Cache hit/miss counters, reported by GetCacheStats. A hit is counted when a lookup is served
+        // from the cache; a miss when the lookup had to go to the server. "Miss" means "not served from
+        // the cache", NOT "written to the cache": a miss is still counted when the generation guard
+        // drops the write after a concurrent reload (see SafePutDevice), so during a reload
+        // hits + misses is not a clean identity with the number of lookups. Both are counted only while
+        // caching is enabled. The five values are updated with Interlocked on the hot path; _statsLock
+        // only serializes a ResetCacheStats write against a GetCacheStats read. They are zeroed by
+        // ResetCacheStats and whenever the caches are cleared (a server data reload, or a
+        // SetRequested*/SetCacheType change), mirroring the Go reference client.
+        private long cacheHitUser;
+        private long cacheMissUser;
+        private long cacheHitDevice;
+        private long cacheMissDevice;
+        // Unix time (seconds) of the last stats reset; set at construction and by every clear/reset.
+        private long cacheLastResetTimestamp;
+        // Makes a ResetCacheStats write atomic with respect to a GetCacheStats read, so a snapshot never
+        // straddles a reset (it may still reflect a concurrent lookup's single increment — that is real
+        // activity, not a torn read). Acquired alone by GetCacheStats, or after _clearLock by
+        // ResetCacheStats when a clear calls it; never before _clearLock.
+        private readonly Object _statsLock = new Object();
 
         private JSONMakeModel[] makeModels;
 
@@ -103,6 +155,10 @@ namespace Wmclient
 
         // Set true by DestroyConnection(); guards every public operation against use of a disposed client.
         private volatile bool _destroyed;
+        // Set once, atomically, the first time DestroyConnection() runs, so its teardown — including
+        // the one-time dispose of _clearLock — happens exactly once even if DestroyConnection is
+        // called again or from two threads.
+        private int _destroyCalled;
 
         // Cache of make model structure
         public JSONMakeModel[] MakeModels
@@ -134,6 +190,7 @@ namespace Wmclient
         {
             c = new HttpClient();
             c.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            cacheLastResetTimestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         }
 
         // provides internal access to HttpClient.
@@ -434,6 +491,7 @@ namespace Wmclient
                 if (device != null)
                 {
                    // Console.WriteLine(device.Capabilities["device_id"]);
+                    Interlocked.Increment(ref cacheHitUser);
                     return device;
                 }
             }
@@ -447,13 +505,20 @@ namespace Wmclient
             HttpResponseMessage response = null;
             try
             {
+                // Capture the cache generation before the fetch; the store below is dropped if a
+                // clear bumps it in between (unless this lookup's own ltime caused that clear).
+                long gen = Interlocked.Read(ref cacheGen);
                 response = c.PostAsync(createURL("/v2/lookupuseragent/json"), new ObjectContent<Request>(req, SharedJsonFormatter)).Result;
                 if (response != null && response.IsSuccessStatusCode && response.Content != null)
                 {
                     device = response.Content.ReadAsAsync<JSONDeviceData>().Result;
                     // Check if cache must be cleared before adding to it
-                    ClearCachesIfNeeded(device.Ltime);
-                    SafePutDevice(uaCache, ToCacheKey(userAgent), device);
+                    long newGen;
+                    if (ClearCachesIfNeeded(device.Ltime, out newGen))
+                    {
+                        gen = newGen;
+                    }
+                    SafePutDevice(uaCache, ToCacheKey(userAgent), device, gen, ref cacheMissUser);
                 }
                 return device;
 
@@ -488,6 +553,7 @@ namespace Wmclient
                 device = devIdCache.GetEntry(wurflID);
                 if (device != null)
                 {
+                    Interlocked.Increment(ref cacheHitDevice);
                     return device;
                 }
             }
@@ -498,10 +564,17 @@ namespace Wmclient
             Request req = new Request();
             req.Wurfl_id = wurflID;
 
+            // Capture the cache generation before the fetch; the store below is dropped if a
+            // clear bumps it in between (unless this lookup's own ltime caused that clear).
+            long gen = Interlocked.Read(ref cacheGen);
             device = internalLookup(req, "/v2/lookupdeviceid/json");
             // check if cache must be cleared before adding device to it
-            ClearCachesIfNeeded(device.Ltime);
-            SafePutDevice(devIdCache, wurflID, device);
+            long newGen;
+            if (ClearCachesIfNeeded(device.Ltime, out newGen))
+            {
+                gen = newGen;
+            }
+            SafePutDevice(devIdCache, wurflID, device, gen, ref cacheMissDevice);
 
             return device;
         }
@@ -554,6 +627,7 @@ namespace Wmclient
                 device = uaCache.GetEntry(ToCacheKey(cacheKey));
                 if (device != null)
                 {
+                    Interlocked.Increment(ref cacheHitUser);
                     return device;
                 }
             }
@@ -576,6 +650,9 @@ namespace Wmclient
             HttpResponseMessage response = null;
             try
             {
+                // Capture the cache generation before the fetch; the store below is dropped if a
+                // clear bumps it in between (unless this lookup's own ltime caused that clear).
+                long gen = Interlocked.Read(ref cacheGen);
                 response = c.PostAsync(createURL("/v2/lookuprequest/json"), new ObjectContent<Request>(req, SharedJsonFormatter)).Result;
                 if (response != null && response.IsSuccessStatusCode && response.Content != null)
                 {
@@ -587,8 +664,12 @@ namespace Wmclient
                 }
 
                 // Check if cache must be cleaned before adding device to cache
-                ClearCachesIfNeeded(device.Ltime);
-                SafePutDevice(uaCache, ToCacheKey(cacheKey), device);
+                long newGen;
+                if (ClearCachesIfNeeded(device.Ltime, out newGen))
+                {
+                    gen = newGen;
+                }
+                SafePutDevice(uaCache, ToCacheKey(cacheKey), device, gen, ref cacheMissUser);
 
                 return device;
 
@@ -657,6 +738,7 @@ namespace Wmclient
                 device = uaCache.GetEntry(ToCacheKey(cacheKey));
                 if (device != null)
                 {
+                    Interlocked.Increment(ref cacheHitUser);
                     return device;
                 }
             }
@@ -664,6 +746,9 @@ namespace Wmclient
             HttpResponseMessage response = null;
             try
             {
+                // Capture the cache generation before the fetch; the store below is dropped if a
+                // clear bumps it in between (unless this lookup's own ltime caused that clear).
+                long gen = Interlocked.Read(ref cacheGen);
                 response = c.PostAsync(createURL("/v2/lookuprequest/json"), new ObjectContent<Request>(req, SharedJsonFormatter)).Result;
                 if (response != null && response.IsSuccessStatusCode && response.Content != null)
                 {
@@ -675,8 +760,12 @@ namespace Wmclient
                 }
 
                 // Check if cache must be cleaned before adding device to cache
-                ClearCachesIfNeeded(device.Ltime);
-                SafePutDevice(uaCache, ToCacheKey(cacheKey), device);
+                long newGen;
+                if (ClearCachesIfNeeded(device.Ltime, out newGen))
+                {
+                    gen = newGen;
+                }
+                SafePutDevice(uaCache, ToCacheKey(cacheKey), device, gen, ref cacheMissUser);
 
                 return device;
 
@@ -838,6 +927,14 @@ namespace Wmclient
 
         public void DestroyConnection()
         {
+            // Run the teardown exactly once: a second (or concurrent) DestroyConnection returns here
+            // instead of clearing and disposing twice, which would hit the already-disposed
+            // _clearLock below.
+            if (Interlocked.Exchange(ref _destroyCalled, 1) != 0)
+            {
+                return;
+            }
+
             // Mark destroyed first, so any reader that reaches EnsureAlive() after this point
             // fails cleanly with a WmException instead of racing the field nulling below.
             _destroyed = true;
@@ -859,6 +956,13 @@ namespace Wmclient
                 this.deviceOsVersionsMap = null;
             }
             c = null;
+
+            // Dispose the reader/writer lock last. ClearCaches() above has already released its write
+            // lock, so the lock is unheld here. DestroyConnection is terminal and must not run
+            // concurrently with lookups (once _destroyed is set EnsureAlive rejects use, just as the
+            // client stops working once its HttpClient is disposed above), so no reader is still
+            // inside SafePutDevice at this point.
+            _clearLock.Dispose();
         }
 
         /// <summary>
@@ -921,42 +1025,128 @@ namespace Wmclient
         }
 
 
+        /// <summary>
+        /// Clears the caches when <paramref name="ltime"/> shows the server has loaded newer WURFL data.
+        /// <paramref name="ltime"/> is the time of the last data load on the server, in the ANSIC layout.
+        /// When both the incoming and the stored ltime parse, only a strictly later ltime clears: an earlier
+        /// or equal one comes from a response that raced a newer load and must not clear the caches or move
+        /// the stored ltime backwards. An ltime that does not parse falls back to clearing on any change.
+        /// </summary>
         internal void ClearCachesIfNeeded(string ltime)
         {
-            if (ltime != null && !ltime.Equals(this.ltime))
-            {
-                this.ltime = ltime;
-                ClearCaches();
-            }
+            long newGen;
+            ClearCachesIfNeeded(ltime, out newGen);
         }
 
-        private void ClearCaches()
+        /// <summary>
+        /// As <see cref="ClearCachesIfNeeded(string)"/>, but also reports whether a clear happened.
+        /// Returns true when the caches were cleared, in which case <paramref name="newGen"/> is the
+        /// cache generation current after the clear; a lookup whose own <paramref name="ltime"/>
+        /// triggered the clear adopts that generation so its result (which belongs to the new load)
+        /// is still stored. When no clear happens, returns false and <paramref name="newGen"/> is the
+        /// generation read on entry.
+        /// </summary>
+        private bool ClearCachesIfNeeded(string ltime, out long newGen)
         {
-            if (uaCache != null)
+            newGen = Interlocked.Read(ref cacheGen);
+
+            if (string.IsNullOrEmpty(ltime))
             {
-                uaCache.Clear();
+                return false;
             }
 
-            if (devIdCache != null)
+            lock (_ltimeLock)
             {
-                devIdCache.Clear();
+                if (ltime.Equals(this.ltime))
+                {
+                    return false;
+                }
+
+                // DateTime.MinValue doubles as the "did not parse" sentinel. Note it also disables the
+                // monotonic-ordering guard below, which only fires when BOTH the incoming and the stored
+                // ltime parsed: a malformed ltime stores MinValue in ltimeT, and until the next parseable
+                // ltime arrives any different ltime clears — including one that is actually older than a
+                // load seen before the malformed value. This is theoretical (the server always sends valid
+                // ANSIC; see AnsiCLtimeFormat) and is the deliberate "parse fails -> clear on any change"
+                // fallback, not a lost-ordering bug.
+                DateTime t;
+                if (!DateTime.TryParseExact(ltime, AnsiCLtimeFormat, CultureInfo.InvariantCulture,
+                        DateTimeStyles.AllowWhiteSpaces, out t))
+                {
+                    t = DateTime.MinValue;
+                }
+
+                if (t != DateTime.MinValue && this.ltimeT != DateTime.MinValue && t <= this.ltimeT)
+                {
+                    // The incoming load is not newer than the one already applied; ignore it.
+                    return false;
+                }
+
+                this.ltime = ltime;
+                this.ltimeT = t;
             }
 
-            lock (_lock)
-            {
-                this.makeModels = new JSONMakeModel[0];
-            }
+            // Clear outside _ltimeLock: that lock only needs to guard the read-then-replace decision
+            // above. The clear is serialized by ClearCaches's own write lock, so holding _ltimeLock across
+            // it (and, since the generation guard, across the whole write lock + sub-cache clear) would
+            // serialize every reload behind the clearing work for no added safety. A lookup that stores at
+            // the pre-clear generation is either wiped by this clear (whose write lock runs after the
+            // store's read lock) or dropped by its own generation check (if it runs after the clear), so
+            // no stale entry can survive either way.
+            newGen = ClearCaches();
+            return true;
+        }
 
-            lock (_deviceMakesLock)
+        /// <summary>
+        /// Clears every cache and bumps the cache generation, so any lookup that is between its
+        /// server fetch and its store drops its result instead of writing it into the cleared cache.
+        /// Returns the generation current after the clear. The generation bump and the clear happen
+        /// together under the write lock, so no store (which checks the generation under the read
+        /// lock) can observe a cleared cache while still carrying the pre-clear generation.
+        /// </summary>
+        private long ClearCaches()
+        {
+            _clearLock.EnterWriteLock();
+            try
             {
-                this.deviceMakes = new string[0];
-                this.deviceMakesMap = new Dictionary<String, IList<JSONModelMktName>>();
-            }
+                long gen = Interlocked.Increment(ref cacheGen);
 
-            lock (_deviceOSesLock)
+                if (uaCache != null)
+                {
+                    uaCache.Clear();
+                }
+
+                if (devIdCache != null)
+                {
+                    devIdCache.Clear();
+                }
+
+                lock (_lock)
+                {
+                    this.makeModels = new JSONMakeModel[0];
+                }
+
+                lock (_deviceMakesLock)
+                {
+                    this.deviceMakes = new string[0];
+                    this.deviceMakesMap = new Dictionary<String, IList<JSONModelMktName>>();
+                }
+
+                lock (_deviceOSesLock)
+                {
+                    this.deviceOSes = new string[0];
+                    this.deviceOsVersionsMap = new Dictionary<String, IList<string>>();
+                }
+
+                // The cached entries the stats described are gone, so reset the counters too, as the
+                // Go reference client does on every clear.
+                ResetCacheStats();
+
+                return gen;
+            }
+            finally
             {
-                this.deviceOSes = new string[0];
-                this.deviceOsVersionsMap = new Dictionary<String, IList<string>>();
+                _clearLock.ExitWriteLock();
             }
         }
 
@@ -1002,11 +1192,41 @@ namespace Wmclient
             return key;
         }
 
-        private void SafePutDevice(LRUCache<String, JSONDeviceData> cache, String key, JSONDeviceData device)
+        /// <summary>
+        /// Stores a looked-up device in its cache, but only if the cache generation still matches
+        /// <paramref name="gen"/> (captured by the caller before its server fetch). If a clear has
+        /// happened since, the generation has moved on and the device — computed against the now
+        /// cleared state — is dropped rather than stored as a stale entry. The check and the store
+        /// run under the read lock, so a clear cannot interleave between them.
+        /// </summary>
+        private void SafePutDevice(LRUCache<String, JSONDeviceData> cache, String key, JSONDeviceData device, long gen, ref long missCounter)
         {
-            if (cache != null)
+            if (cache == null)
             {
-                cache.PutEntry(key, device);
+                return;
+            }
+
+            // Test seam: lets a test simulate a concurrent clear landing in the window between the
+            // caller capturing its generation and this store checking it. Null (and free) in production.
+            _beforeStoreTestHook?.Invoke();
+
+            // The cache did not serve this lookup, so it is a miss. Counted here, once, for all four
+            // lookups, and counted whether or not the store below is kept: "miss" means "not served from
+            // the cache", not "written to the cache" (the generation guard may drop the write after a
+            // concurrent reload).
+            Interlocked.Increment(ref missCounter);
+
+            _clearLock.EnterReadLock();
+            try
+            {
+                if (Interlocked.Read(ref cacheGen) == gen)
+                {
+                    cache.PutEntry(key, device);
+                }
+            }
+            finally
+            {
+                _clearLock.ExitReadLock();
             }
         }
 
@@ -1051,6 +1271,52 @@ namespace Wmclient
                 deS = devIdCache.Size();
             }
             return new int[] { deS, uaS };
+        }
+
+        /// <summary>
+        /// Returns a snapshot of the cache hit/miss statistics for the user-agent and device-id caches,
+        /// plus the Unix time (seconds) of the last stats reset. A hit is counted whenever a lookup is
+        /// served from the cache; a miss whenever the lookup had to fetch from the server — both only
+        /// while caching is enabled (see <see cref="SetCacheSize(int)"/>). The counters are zeroed by
+        /// <see cref="ResetCacheStats"/> and whenever the caches are cleared (a server data reload, or a
+        /// SetRequested*/SetCacheType change).
+        /// <para>The snapshot never straddles a reset, but may reflect a lookup that increments a
+        /// counter concurrently with the read; that is real activity, not a torn read.</para>
+        /// </summary>
+        /// <returns>A <see cref="JSONStatsData"/> snapshot of the current counters.</returns>
+        public JSONStatsData GetCacheStats()
+        {
+            // Hold _statsLock so the five reads cannot straddle a ResetCacheStats (which would otherwise
+            // show, e.g., hits already zeroed but misses not). The increments stay lock-free.
+            lock (_statsLock)
+            {
+                return new JSONStatsData
+                {
+                    UserAgentCacheHits = Interlocked.Read(ref cacheHitUser),
+                    UserAgentCacheMisses = Interlocked.Read(ref cacheMissUser),
+                    DeviceIDCacheHits = Interlocked.Read(ref cacheHitDevice),
+                    DeviceIDCacheMisses = Interlocked.Read(ref cacheMissDevice),
+                    LastResetTimestamp = Interlocked.Read(ref cacheLastResetTimestamp)
+                };
+            }
+        }
+
+        /// <summary>
+        /// Resets the cache hit/miss counters to zero and stamps the last-reset time with the current
+        /// Unix time (seconds). This only resets the statistics; it does not clear the cached data
+        /// itself (use the SetRequested*/SetCacheType methods for that, which reset the stats as well).
+        /// </summary>
+        public void ResetCacheStats()
+        {
+            // Hold _statsLock so the five writes land as one unit relative to a GetCacheStats read.
+            lock (_statsLock)
+            {
+                Interlocked.Exchange(ref cacheHitUser, 0);
+                Interlocked.Exchange(ref cacheMissUser, 0);
+                Interlocked.Exchange(ref cacheHitDevice, 0);
+                Interlocked.Exchange(ref cacheMissDevice, 0);
+                Interlocked.Exchange(ref cacheLastResetTimestamp, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            }
         }
 
         private void LoadDeviceMakesData()
