@@ -89,10 +89,15 @@ namespace Wmclient
         private string ltime;
         // 'ltime' parsed with the ANSIC layout; DateTime.MinValue when it has not been parsed.
         private DateTime ltimeT = DateTime.MinValue;
-        // Serializes the read-then-replace of ltime/ltimeT in ClearCachesIfNeeded.
+        // Serializes the read-then-replace of ltime/ltimeT in ClearCachesIfNeeded. Held only for that
+        // decision, not across the ensuing ClearCaches (which is serialized by its own write lock).
         private readonly Object _ltimeLock = new Object();
         // ANSIC layout the server uses for ltime, e.g. "Fri Dec 12 10:00:00 2026" (single-digit days are
         // space-padded: "Fri Dec  5 ..."), parsed with DateTimeStyles.AllowWhiteSpaces to absorb that padding.
+        // This is an implicit contract with the server: the ltime is parsed with CultureInfo.InvariantCulture,
+        // so the English weekday and month abbreviations ("ddd"/"MMM") must match the server's Go time.ANSIC
+        // output. If the server ever emitted ltime in another layout or language it would not parse and fall
+        // back to the "clear on any change" path below (no monotonic ordering).
         private const string AnsiCLtimeFormat = "ddd MMM d HH:mm:ss yyyy";
 
         // Monotonic generation counter, bumped by every cache clear (ltime reload, a change to the
@@ -103,7 +108,8 @@ namespace Wmclient
         private long cacheGen = 0;
         // Guards the generation check in SafePutDevice against a concurrent clear: the store path takes
         // the read lock and every clear takes the write lock, so a clear can never slip between a
-        // lookup reading cacheGen and its PutEntry. Acquired after _ltimeLock, never before.
+        // lookup reading cacheGen and its PutEntry. Never held together with _ltimeLock (the ltime
+        // decision releases _ltimeLock before ClearCaches takes this lock).
         private readonly ReaderWriterLockSlim _clearLock = new ReaderWriterLockSlim();
         // Test seam (see WmClientReloadSafetyTest): when set, SafePutDevice invokes it after the caller
         // captured its cache generation (before the server fetch) and before the generation is
@@ -1056,6 +1062,13 @@ namespace Wmclient
                     return false;
                 }
 
+                // DateTime.MinValue doubles as the "did not parse" sentinel. Note it also disables the
+                // monotonic-ordering guard below, which only fires when BOTH the incoming and the stored
+                // ltime parsed: a malformed ltime stores MinValue in ltimeT, and until the next parseable
+                // ltime arrives any different ltime clears — including one that is actually older than a
+                // load seen before the malformed value. This is theoretical (the server always sends valid
+                // ANSIC; see AnsiCLtimeFormat) and is the deliberate "parse fails -> clear on any change"
+                // fallback, not a lost-ordering bug.
                 DateTime t;
                 if (!DateTime.TryParseExact(ltime, AnsiCLtimeFormat, CultureInfo.InvariantCulture,
                         DateTimeStyles.AllowWhiteSpaces, out t))
@@ -1071,9 +1084,17 @@ namespace Wmclient
 
                 this.ltime = ltime;
                 this.ltimeT = t;
-                newGen = ClearCaches();
-                return true;
             }
+
+            // Clear outside _ltimeLock: that lock only needs to guard the read-then-replace decision
+            // above. The clear is serialized by ClearCaches's own write lock, so holding _ltimeLock across
+            // it (and, since the generation guard, across the whole write lock + sub-cache clear) would
+            // serialize every reload behind the clearing work for no added safety. A lookup that stores at
+            // the pre-clear generation is either wiped by this clear (whose write lock runs after the
+            // store's read lock) or dropped by its own generation check (if it runs after the clear), so
+            // no stale entry can survive either way.
+            newGen = ClearCaches();
+            return true;
         }
 
         /// <summary>
