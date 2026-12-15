@@ -166,6 +166,29 @@ namespace Wmclient
 
 
     /// <summary>
+    /// Holds a snapshot of the client's cache hit/miss statistics, as returned by
+    /// <see cref="WmClient.GetCacheStats"/>.
+    /// </summary>
+    public class JSONStatsData
+    {
+        /// <summary>Number of lookups served from the user-agent / headers cache.</summary>
+        public long UserAgentCacheHits { get; set; }
+
+        /// <summary>Number of user-agent / headers lookups that had to be fetched from the server.</summary>
+        public long UserAgentCacheMisses { get; set; }
+
+        /// <summary>Number of lookups served from the device-id cache.</summary>
+        public long DeviceIDCacheHits { get; set; }
+
+        /// <summary>Number of device-id lookups that had to be fetched from the server.</summary>
+        public long DeviceIDCacheMisses { get; set; }
+
+        /// <summary>Unix time (seconds) at which the statistics counters were last reset.</summary>
+        public long LastResetTimestamp { get; set; }
+    }
+
+
+    /// <summary>
     /// JSONMakeModel models simple device "identity" data in JSON format
     /// </summary>
     public class JSONMakeModel

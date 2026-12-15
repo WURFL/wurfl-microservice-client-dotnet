@@ -111,6 +111,18 @@ namespace Wmclient
         // window. Always null in production, where the call is a single null-check.
         internal Action _beforeStoreTestHook;
 
+        // Cache hit/miss counters, reported by GetCacheStats. A hit is counted when a lookup is served
+        // from the cache; a miss when the lookup had to fetch from the server (both only while caching
+        // is enabled). All five are read/written with Interlocked. They are zeroed by ResetCacheStats
+        // and whenever the caches are cleared (a server data reload, or a SetRequested*/SetCacheType
+        // change), mirroring the Go reference client.
+        private long cacheHitUser;
+        private long cacheMissUser;
+        private long cacheHitDevice;
+        private long cacheMissDevice;
+        // Unix time (seconds) of the last stats reset; set at construction and by every clear/reset.
+        private long cacheLastResetTimestamp;
+
         private JSONMakeModel[] makeModels;
 
         // List of device makes ("Nokia", "Apple", etc.)
@@ -163,6 +175,7 @@ namespace Wmclient
         {
             c = new HttpClient();
             c.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            cacheLastResetTimestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         }
 
         // provides internal access to HttpClient.
@@ -463,6 +476,7 @@ namespace Wmclient
                 if (device != null)
                 {
                    // Console.WriteLine(device.Capabilities["device_id"]);
+                    Interlocked.Increment(ref cacheHitUser);
                     return device;
                 }
             }
@@ -488,6 +502,10 @@ namespace Wmclient
                     if (ClearCachesIfNeeded(device.Ltime, out newGen))
                     {
                         gen = newGen;
+                    }
+                    if (uaCache != null)
+                    {
+                        Interlocked.Increment(ref cacheMissUser);
                     }
                     SafePutDevice(uaCache, ToCacheKey(userAgent), device, gen);
                 }
@@ -524,6 +542,7 @@ namespace Wmclient
                 device = devIdCache.GetEntry(wurflID);
                 if (device != null)
                 {
+                    Interlocked.Increment(ref cacheHitDevice);
                     return device;
                 }
             }
@@ -543,6 +562,10 @@ namespace Wmclient
             if (ClearCachesIfNeeded(device.Ltime, out newGen))
             {
                 gen = newGen;
+            }
+            if (devIdCache != null)
+            {
+                Interlocked.Increment(ref cacheMissDevice);
             }
             SafePutDevice(devIdCache, wurflID, device, gen);
 
@@ -597,6 +620,7 @@ namespace Wmclient
                 device = uaCache.GetEntry(ToCacheKey(cacheKey));
                 if (device != null)
                 {
+                    Interlocked.Increment(ref cacheHitUser);
                     return device;
                 }
             }
@@ -637,6 +661,10 @@ namespace Wmclient
                 if (ClearCachesIfNeeded(device.Ltime, out newGen))
                 {
                     gen = newGen;
+                }
+                if (uaCache != null)
+                {
+                    Interlocked.Increment(ref cacheMissUser);
                 }
                 SafePutDevice(uaCache, ToCacheKey(cacheKey), device, gen);
 
@@ -707,6 +735,7 @@ namespace Wmclient
                 device = uaCache.GetEntry(ToCacheKey(cacheKey));
                 if (device != null)
                 {
+                    Interlocked.Increment(ref cacheHitUser);
                     return device;
                 }
             }
@@ -732,6 +761,10 @@ namespace Wmclient
                 if (ClearCachesIfNeeded(device.Ltime, out newGen))
                 {
                     gen = newGen;
+                }
+                if (uaCache != null)
+                {
+                    Interlocked.Increment(ref cacheMissUser);
                 }
                 SafePutDevice(uaCache, ToCacheKey(cacheKey), device, gen);
 
@@ -1091,6 +1124,10 @@ namespace Wmclient
                     this.deviceOsVersionsMap = new Dictionary<String, IList<string>>();
                 }
 
+                // The cached entries the stats described are gone, so reset the counters too, as the
+                // Go reference client does on every clear.
+                ResetCacheStats();
+
                 return gen;
             }
             finally
@@ -1214,6 +1251,41 @@ namespace Wmclient
                 deS = devIdCache.Size();
             }
             return new int[] { deS, uaS };
+        }
+
+        /// <summary>
+        /// Returns a snapshot of the cache hit/miss statistics for the user-agent and device-id caches,
+        /// plus the Unix time (seconds) of the last stats reset. A hit is counted whenever a lookup is
+        /// served from the cache; a miss whenever the lookup had to fetch from the server — both only
+        /// while caching is enabled (see <see cref="SetCacheSize(int)"/>). The counters are zeroed by
+        /// <see cref="ResetCacheStats"/> and whenever the caches are cleared (a server data reload, or a
+        /// SetRequested*/SetCacheType change).
+        /// </summary>
+        /// <returns>A <see cref="JSONStatsData"/> snapshot of the current counters.</returns>
+        public JSONStatsData GetCacheStats()
+        {
+            return new JSONStatsData
+            {
+                UserAgentCacheHits = Interlocked.Read(ref cacheHitUser),
+                UserAgentCacheMisses = Interlocked.Read(ref cacheMissUser),
+                DeviceIDCacheHits = Interlocked.Read(ref cacheHitDevice),
+                DeviceIDCacheMisses = Interlocked.Read(ref cacheMissDevice),
+                LastResetTimestamp = Interlocked.Read(ref cacheLastResetTimestamp)
+            };
+        }
+
+        /// <summary>
+        /// Resets the cache hit/miss counters to zero and stamps the last-reset time with the current
+        /// Unix time (seconds). This only resets the statistics; it does not clear the cached data
+        /// itself (use the SetRequested*/SetCacheType methods for that, which reset the stats as well).
+        /// </summary>
+        public void ResetCacheStats()
+        {
+            Interlocked.Exchange(ref cacheHitUser, 0);
+            Interlocked.Exchange(ref cacheMissUser, 0);
+            Interlocked.Exchange(ref cacheHitDevice, 0);
+            Interlocked.Exchange(ref cacheMissDevice, 0);
+            Interlocked.Exchange(ref cacheLastResetTimestamp, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         }
 
         private void LoadDeviceMakesData()
