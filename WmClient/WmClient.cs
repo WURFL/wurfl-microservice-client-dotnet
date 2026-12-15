@@ -105,6 +105,11 @@ namespace Wmclient
         // the read lock and every clear takes the write lock, so a clear can never slip between a
         // lookup reading cacheGen and its PutEntry. Acquired after _ltimeLock, never before.
         private readonly ReaderWriterLockSlim _clearLock = new ReaderWriterLockSlim();
+        // Test seam (see WmClientReloadSafetyTest): when set, SafePutDevice invokes it after the caller
+        // captured its cache generation (before the server fetch) and before the generation is
+        // re-checked for the store, so a test can deterministically land a concurrent clear in that
+        // window. Always null in production, where the call is a single null-check.
+        internal Action _beforeStoreTestHook;
 
         private JSONMakeModel[] makeModels;
 
@@ -1149,6 +1154,10 @@ namespace Wmclient
             {
                 return;
             }
+
+            // Test seam: lets a test simulate a concurrent clear landing in the window between the
+            // caller capturing its generation and this store checking it. Null (and free) in production.
+            _beforeStoreTestHook?.Invoke();
 
             _clearLock.EnterReadLock();
             try
