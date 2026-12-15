@@ -123,6 +123,10 @@ namespace Wmclient
 
         // Set true by DestroyConnection(); guards every public operation against use of a disposed client.
         private volatile bool _destroyed;
+        // Set once, atomically, the first time DestroyConnection() runs, so its teardown — including
+        // the one-time dispose of _clearLock — happens exactly once even if DestroyConnection is
+        // called again or from two threads.
+        private int _destroyCalled;
 
         // Cache of make model structure
         public JSONMakeModel[] MakeModels
@@ -886,6 +890,14 @@ namespace Wmclient
 
         public void DestroyConnection()
         {
+            // Run the teardown exactly once: a second (or concurrent) DestroyConnection returns here
+            // instead of clearing and disposing twice, which would hit the already-disposed
+            // _clearLock below.
+            if (Interlocked.Exchange(ref _destroyCalled, 1) != 0)
+            {
+                return;
+            }
+
             // Mark destroyed first, so any reader that reaches EnsureAlive() after this point
             // fails cleanly with a WmException instead of racing the field nulling below.
             _destroyed = true;
@@ -907,6 +919,13 @@ namespace Wmclient
                 this.deviceOsVersionsMap = null;
             }
             c = null;
+
+            // Dispose the reader/writer lock last. ClearCaches() above has already released its write
+            // lock, so the lock is unheld here. DestroyConnection is terminal and must not run
+            // concurrently with lookups (once _destroyed is set EnsureAlive rejects use, just as the
+            // client stops working once its HttpClient is disposed above), so no reader is still
+            // inside SafePutDevice at this point.
+            _clearLock.Dispose();
         }
 
         /// <summary>
