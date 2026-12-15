@@ -867,7 +867,7 @@ namespace Wmclient
         /// <returns></returns>
         public string GetApiVersion()
         {
-            return "2.5.0";
+            return "2.5.1";
         }
 
         /// <summary>

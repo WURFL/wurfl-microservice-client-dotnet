@@ -4,6 +4,8 @@ All notable changes to the WURFL Microservice .NET client are documented in this
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] — 2.5.1
+
 ## [2.5.0]
 
 ### Changed
