@@ -2,7 +2,7 @@
 <package xmlns="http://schemas.microsoft.com/packaging/2010/07/nuspec.xsd">
     <metadata>
         <id>ScientiaMobile.Wurfl.Microservice.Client</id>
-        <version>2.5.0</version>
+        <version>2.6.0</version>
         <title>WURFL Microservice client API for .NET</title>
         <authors>ScientiaMobile,Inc.</authors>
         <owners>ScientiaMobile,Inc.</owners>
@@ -24,6 +24,9 @@
 				https://www.scientiamobile.com/products/wurfl-microservice-for-gcp/).
 		</description>
         <releaseNotes>
+			2.6.0 - Enh: Added GetCacheStats/ResetCacheStats and JSONStatsData to read cache hit/miss statistics for the user-agent and device-id caches
+			2.6.0 - Fix: Caches are cleared only on a strictly newer server load time (ltime); an out-of-order or older ltime no longer clears the caches or moves the stored load time backwards, and the check-then-replace of ltime is now thread-safe
+			2.6.0 - Fix: Reload safety - a device fetched against a previous WURFL load is no longer stored into a cache that a newer load cleared while the request was in flight
 			2.5.0 - Chg (breaking): net8.0 now builds against the ASP.NET Core shared framework instead of the Microsoft.AspNetCore.Http 2.1.x package; consumers on net8.0 now require the ASP.NET Core shared runtime (as net9.0+ already did). net6.0 and net7.0 stay on the Microsoft.AspNetCore.Http 2.1.x package
 			2.5.0 - Chg (breaking): Dropped support for .NET Framework 4.5.2 (minimum is now 4.6.2)
 			2.5.0 - Fix: LookupRequest with null request headers now throws WmException instead of NullReferenceException

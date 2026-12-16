@@ -4,6 +4,15 @@ All notable changes to the WURFL Microservice .NET client are documented in this
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.0]
+
+### Added
+- `GetCacheStats` / `ResetCacheStats` and `JSONStatsData` to read cache hit/miss statistics for the user-agent and device-id caches. Counters are tracked only while caching is enabled, and are reset on an explicit `ResetCacheStats` call or whenever the caches are cleared.
+
+### Fixed
+- Cache invalidation now clears the caches only when the server reports a strictly newer WURFL load time (`ltime`). An out-of-order or older `ltime` no longer clears the caches or moves the stored load time backwards, and the check-then-replace of the stored `ltime` is now thread-safe.
+- Reload safety: a device fetched against a previous WURFL load is no longer stored into a cache that a newer load cleared while the request was in flight.
+
 ## [2.5.0]
 
 ### Changed
